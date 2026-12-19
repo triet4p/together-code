@@ -1,0 +1,7 @@
+# Lessons learned
+
+## Supabase direct connection string may be IPv6-only and unreachable from IPv4-only hosts
+**Symptom:** Postgres setup via the project's direct connection string fails from this machine: DNS resolution errors (gaierror 11001) / TCP IPv6 connect fails (10051); no IPv6 default route on the host.
+**Root cause:** New Supabase projects issue a direct connection string whose host resolves only to AAAA (IPv6). The daemon/product never needs direct DB connections (HTTPS PostgREST/Realtime only) — this only affects spike/setup tooling run from this host.
+**Fix / workaround:** For setup tooling, derive the session pooler endpoint from the same connection string credentials: pooler host `aws-0-<region>.pooler.supabase.com:5432`, database `postgres`, user `postgres.<project-ref>`, password URL-decoded from the connection string. Region was derived from the AWS published IPv6 ranges of the direct host. Used successfully by the T6 live spike (see `artifacts/sprint-1/spikes/T6.md` LIVE section). Never log credential values; the pooler derivation lives in `artifacts/sprint-1/probes/T6/setup_probe.py` (reads env at runtime).
+**Watch out for:** Any future task that runs SQL/setup tooling from this host against Supabase. If a task reports DNS/connect failure on the direct host, switch setup transport to the pooler form before concluding the project/credentials are broken. Product code must not depend on direct DB connections regardless.

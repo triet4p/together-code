@@ -4,7 +4,7 @@
 
 Together-code is a control plane for agents with two supreme goals: **progress management** (structured, centralized task tracking) and **remote management** (phone control). The final target is the complete product — never an MVP or narrowed throwaway scope (`.agents/memory/decisions.md`).
 
-**Current state: spec-only.** The repo has no commits and no source code yet — only `docs/problem-solution.md` and `.agents/memory/decisions.md`. Everything below marked *planned* is target design from the spec, not implemented reality. Never describe planned components as existing.
+**Current state: M0 bootstrap landed; no product source code yet.** Committed so far: governance/spec docs, the aw-swe scope manifest, and the Go lint plugin (`.golangci.yml` + `.swe/plugins/go-lint/`). Mechanism spikes live as uncommitted verification artifacts under `artifacts/sprint-1/` (not product code). Everything below marked *planned* is target design from the spec, not implemented reality. Never describe planned components as existing.
 
 ## Architecture & Data Flow
 
@@ -26,7 +26,7 @@ Key patterns (locked in `docs/problem-solution.md`):
 
 ## Development Commands
 
-No build/test/lint commands exist yet (no `go.mod`, `package.json`, Makefile, or CI). Target commands once scaffolding lands:
+Product build/test commands do not exist yet (no product `go.mod`, `package.json`, Makefile, or CI); spike probes under `artifacts/sprint-1/probes/` carry their own module-local `go.mod` files. Proven today: `aw-swe plugin test .swe/plugins/go-lint` (exit 0, deterministic). Target commands once scaffolding lands:
 
 ```bash
 go test ./... && go vet ./... && gofmt -l .
@@ -61,7 +61,7 @@ aw-swe skills status                                 # installed skills drift ch
 
 ## Testing & QA
 
-No tests exist yet. Once code lands: meaningful tests only (observable behavior, would fail on regression), mirroring production structure under the test directory, fast unit tests separated from integration/e2e. Go lint runs through the custom aw-swe plugin wrapping `golangci-lint` (pinned version, committed `.golangci.yml`, normalized output); `aw-swe plugin test` must pass twice deterministically. Exit 2 from any aw-swe surface means *incomplete (not measured)* — never a pass, never hide it by dropping inputs. Machine verdict ≠ reviewer PASS ≠ checkpoint.
+No product tests exist yet (spike probe tests under `artifacts/sprint-1/probes/` are verification artifacts). Once product code lands: meaningful tests only (observable behavior, would fail on regression), mirroring production structure under the test directory, fast unit tests separated from integration/e2e. Go lint runs through the custom aw-swe plugin wrapping `golangci-lint` (pinned version, committed `.golangci.yml`, normalized output); `aw-swe plugin test` must pass twice deterministically. Exit 2 from any aw-swe surface means *incomplete (not measured)* — never a pass, never hide it by dropping inputs. Machine verdict ≠ reviewer PASS ≠ checkpoint.
 
 ## Skills & Docs to Read
 

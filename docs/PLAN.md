@@ -31,7 +31,7 @@ Full rationale and wording live in the authoritative sources above; this plan do
 
 Ordered by dependency and risk. Each milestone is a usable slice of the complete system; spikes verify mechanics and never cut scope.
 
-- [ ] **M0 — Bootstrap & mechanism verification**
+- [x] **M0 — Bootstrap & mechanism verification** (exit met; T6/T7 amended — see Sprint 1 outcomes)
   - *Objective:* Land the bootstrap base commit, `aw-swe` scope/receipt bootstrap, conventions/lint config (`.golangci.yml` + Go lint plugin path 2), and spikes proving the risky mechanics: extension spawn/adopt daemon from `session_start`; concurrent-ensure race; main-vs-subagent discrimination + waking an idle main session; Go raw Realtime protocol reconnect; `golangci-lint` plugin determinism/timeout; scoped daemon token issuance.
   - *Exit outcome:* Every listed mechanic is proven working, or a decision amendment is recorded in `.agents/memory/decisions.md`; bootstrap base commit exists with conventions and lint config landed.
   - *Unlocks:* De-risked technical foundation for M1 and M2; no unknowns left that could force architectural rework.
@@ -58,7 +58,7 @@ Ordered by dependency and risk. Each milestone is a usable slice of the complete
 
 ## Sprint Sequence
 
-Sprints are sliced from the milestones above. Detailed sprint plans (`docs/sprint-plans/sprint-<N>.md`, containing atomic tasks, acceptance criteria, and per-task workflow) are created at each sprint start — later; none exist yet and their contents are not fabricated here.
+Sprints are sliced from the milestones above. Detailed sprint plans (`docs/sprint-plans/sprint-<N>.md`, containing atomic tasks, acceptance criteria, and per-task workflow) are created at each sprint start; the Sprint 1 plan exists and is linked below.
 
 | Sprint | Milestone | Goal (one line) | Depends on | Observable exit criterion |
 |---|---|---|---|---|
@@ -68,7 +68,7 @@ Sprints are sliced from the milestones above. Detailed sprint plans (`docs/sprin
 | Sprint 4 | M3 | Phone PWA (dashboard across projects, task board, answer `tc_ask`, send inbox, workspace picker, offline/stale alerts + push) | Sprint 3 | M3 exit: owner completes progress view, answer-ask, and inbox-send flows from phone over the full Supabase ↔ daemon ↔ extension ↔ agent path |
 | Sprint 5 | M4 | Scoped token issuance/rotation, self-heal/orphan cleanup, GitHub CI gates, cross-platform packaging, install/run docs, final spec verification | Sprint 4 | M4 exit: all `docs/problem-solution.md` requirements verified, CI green with the same aw-swe/Go gates, packaged daemon and install/run docs complete |
 
-Detailed sprint plan links will be added here as each `docs/sprint-plans/sprint-<N>.md` is created at sprint start.
+Detailed sprint plan links are added here as each `docs/sprint-plans/sprint-<N>.md` is created at sprint start (Sprint 1 linked above).
 
 ## Workflow
 
@@ -79,10 +79,10 @@ Detailed sprint plan links will be added here as each `docs/sprint-plans/sprint-
 
 ## Current Status
 
-- **Phase:** Pre-bootstrap (planning complete for Sprint 1; execution not started). No commits, no source code, no CI.
-- **Active sprint:** [Sprint 1](sprint-plans/sprint-1.md) (M0) — detailed plan written, execution not started.
-- **Next step:** Owner grants for T1 git commit authorization and T6/T7 Supabase project/credentials, then dispatch T1.
-- **Completed sprints:** None.
+- **Phase:** Sprint 1 closed (M0 exit met with T6/T7 amendments). No product source code or CI yet; Sprint 2 (M1) not yet planned.
+- **Active sprint:** [Sprint 1](sprint-plans/sprint-1.md) (M0) — closed. T1 `711cf719`, T2 `543d80da`, T3 `827e0a23` pushed. T4 proven (spawn/adopt/race/survival/long-poll). T5 proven (main/subagent discrimination + idle wake). T6 Realtime AMENDED (mechanic proven live; setup via session pooler). T7 scoped token AMENDED (grant-layer denial live; positive JWT enforcement pending M1 signing path). T8 PASS (review R1); checkpoint lands with the close-out commit.
+- **Next step:** operator checkpoint for Sprint 1 durable docs, then write the Sprint 2 plan (M1). M1 entry condition: choose the scoped-token signing path and rerun T7 case (d) before claiming cross-workspace isolation.
+- **Completed sprints:** Sprint 1 (M0).
 
 ## Backlog / Future Work
 
