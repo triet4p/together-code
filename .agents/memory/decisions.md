@@ -1,0 +1,6 @@
+## [2026-12-19] Mục tiêu cuối cùng không bao giờ là MVP, xây thẳng tới sản phẩm hoàn chỉnh
+
+**Decision:** Together-code được thiết kế và xây dựng hướng tới sản phẩm hoàn chỉnh theo tầm nhìn đã chốt (quản lý tiến độ tập trung cho agent + quản lý từ xa qua điện thoại). Không định nghĩa MVP hay phạm vi thu hẹp làm đích cuối; các giai đoạn chỉ là thứ tự thi công theo phụ thuộc và rủi ro, mỗi giai đoạn tạo thành lát cắt dùng được của toàn bộ hệ thống chứ không cắt bỏ tính năng trong tầm nhìn.
+**Alternatives considered:** Cách làm MVP-first — dựng lõi tối thiểu dùng tạm rồi cân nhắc bổ sung sau. Cách này bị loại vì dễ sinh lối tắt kiến trúc dùng-vứt và làm loãng tầm nhìn qua nhiều phiên/agent.
+**Reason:** Hai mục tiêu tối cao (quản lý tiến độ, quản lý từ xa) chỉ có giá trị khi hoàn chỉnh; agent và subagent ở các phiên sau có xu hướng mặc định thu hẹp phạm vi nếu kế hoạch mở đường cho "để sau", khiến sản phẩm dừng ở bản dùng tạm.
+**Consequences:** Mọi quyết định kiến trúc (daemon, danh tính, protocol, schema) phải ở mức độ sẵn sàng production ngay từ đầu. Plan/sprint phải nêu kiến trúc đích hoàn chỉnh và lý do thứ tự thi công; mọi hạng mục trong tầm nhìn phải có vị trí rõ trong lộ trình hoặc được tuyên bố ngoài mục tiêu bằng quyết định tường minh — không hoãn vô định, không cắt ngầm. Spike chỉ để kiểm chứng cơ chế kỹ thuật, không dùng để giảm phạm vi.
