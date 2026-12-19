@@ -35,6 +35,8 @@ const (
 	EnvBackoffMax          = "TC_DAEMON_RECONNECT_BACKOFF_MAX"
 	EnvShutdownTimeout     = "TC_DAEMON_SHUTDOWN_TIMEOUT"
 	EnvLongPollTimeout     = "TC_DAEMON_LONG_POLL_TIMEOUT"
+	EnvFallbackActive      = "TC_DAEMON_FALLBACK_ACTIVE_INTERVAL"
+	EnvFallbackBackoffMax  = "TC_DAEMON_FALLBACK_BACKOFF_MAX"
 )
 
 // Defaults applied when neither file, environment, nor overrides set a value.
@@ -46,6 +48,14 @@ const (
 	DefaultBackoffMax      = 30 * time.Second
 	DefaultShutdownTimeout = 10 * time.Second
 	DefaultLongPollTimeout = 25 * time.Second
+	// The sparse fallback cadence is contractually 15–30s; the default
+	// PollInterval of 20s sits inside that range. The active cadence
+	// applies while Realtime is degraded or down.
+	DefaultFallbackActive     = 5 * time.Second
+	DefaultFallbackBackoffMax = 5 * time.Minute
+	MinSparsePollInterval     = 15 * time.Second
+	MaxSparsePollInterval     = 30 * time.Second
+	MinFallbackActiveInterval = time.Second
 )
 
 // Config is the validated daemon configuration.
@@ -62,6 +72,8 @@ type Config struct {
 	ReconnectBackoffMax time.Duration
 	ShutdownTimeout     time.Duration
 	LongPollTimeout     time.Duration
+	FallbackActive      time.Duration
+	FallbackBackoffMax  time.Duration
 }
 
 // StateDir returns the per-workspace runtime state directory holding the
@@ -112,6 +124,8 @@ type fileConfig struct {
 	ReconnectBackoffMax *string `json:"reconnect_backoff_max"`
 	ShutdownTimeout     *string `json:"shutdown_timeout"`
 	LongPollTimeout     *string `json:"long_poll_timeout"`
+	FallbackActive      *string `json:"fallback_active_interval"`
+	FallbackBackoffMax  *string `json:"fallback_backoff_max"`
 }
 
 // Load builds a validated Config from defaults, file, environment, and
@@ -133,6 +147,8 @@ func Load(ctx context.Context, opts Options) (Config, error) {
 		ReconnectBackoffMax: DefaultBackoffMax,
 		ShutdownTimeout:     DefaultShutdownTimeout,
 		LongPollTimeout:     DefaultLongPollTimeout,
+		FallbackActive:      DefaultFallbackActive,
+		FallbackBackoffMax:  DefaultFallbackBackoffMax,
 	}
 
 	filePath := opts.ConfigFile
@@ -205,6 +221,8 @@ func loadFile(path string, cfg *Config) error {
 		{"reconnect_backoff_max", fc.ReconnectBackoffMax, &cfg.ReconnectBackoffMax},
 		{"shutdown_timeout", fc.ShutdownTimeout, &cfg.ShutdownTimeout},
 		{"long_poll_timeout", fc.LongPollTimeout, &cfg.LongPollTimeout},
+		{"fallback_active_interval", fc.FallbackActive, &cfg.FallbackActive},
+		{"fallback_backoff_max", fc.FallbackBackoffMax, &cfg.FallbackBackoffMax},
 	} {
 		if d.raw == nil {
 			continue
@@ -241,6 +259,8 @@ func applyEnv(lookup func(string) (string, bool), cfg *Config) error {
 		{EnvBackoffMax, "reconnect_backoff_max", &cfg.ReconnectBackoffMax},
 		{EnvShutdownTimeout, "shutdown_timeout", &cfg.ShutdownTimeout},
 		{EnvLongPollTimeout, "long_poll_timeout", &cfg.LongPollTimeout},
+		{EnvFallbackActive, "fallback_active_interval", &cfg.FallbackActive},
+		{EnvFallbackBackoffMax, "fallback_backoff_max", &cfg.FallbackBackoffMax},
 	}
 	for _, d := range durs {
 		v, ok := lookup(d.env)
@@ -334,6 +354,8 @@ func (c *Config) validate(ctx context.Context) error {
 		{"reconnect_backoff_max", c.ReconnectBackoffMax},
 		{"shutdown_timeout", c.ShutdownTimeout},
 		{"long_poll_timeout", c.LongPollTimeout},
+		{"fallback_active_interval", c.FallbackActive},
+		{"fallback_backoff_max", c.FallbackBackoffMax},
 	} {
 		if d.v <= 0 {
 			return fmt.Errorf("config: %s must be positive: %w", d.name, errInvalid)
@@ -341,6 +363,18 @@ func (c *Config) validate(ctx context.Context) error {
 	}
 	if c.ReconnectBackoffMax < c.ReconnectBackoffMin {
 		return fmt.Errorf("config: reconnect_backoff_max must be >= reconnect_backoff_min: %w", errInvalid)
+	}
+	if c.PollInterval < MinSparsePollInterval || c.PollInterval > MaxSparsePollInterval {
+		return fmt.Errorf("config: poll_interval %s must be between %s and %s (sparse fallback cadence): %w", c.PollInterval, MinSparsePollInterval, MaxSparsePollInterval, errInvalid)
+	}
+	if c.FallbackActive < MinFallbackActiveInterval {
+		return fmt.Errorf("config: fallback_active_interval %s below minimum %s: %w", c.FallbackActive, MinFallbackActiveInterval, errInvalid)
+	}
+	if c.FallbackActive >= c.PollInterval {
+		return fmt.Errorf("config: fallback_active_interval %s must be below poll_interval %s: %w", c.FallbackActive, c.PollInterval, errInvalid)
+	}
+	if c.FallbackBackoffMax < c.FallbackActive {
+		return fmt.Errorf("config: fallback_backoff_max %s below fallback_active_interval %s: %w", c.FallbackBackoffMax, c.FallbackActive, errInvalid)
 	}
 
 	c.TokenPath = strings.TrimSpace(c.TokenPath)

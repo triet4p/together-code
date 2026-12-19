@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"togethercode/daemon/internal/realtime"
 )
@@ -67,9 +68,19 @@ func recordString(record map[string]any, key string) string {
 //   - inbox table: identity is InboxEventID(id, dedup_key) and the
 //     dedup key is the row's dedup_key column, so a fallback poll of
 //     the same row produces the identical input.
-//   - any other table: identity is derived from table, row id, change
-//     type, and commit timestamp, which is stable across a redelivery
-//     of the same change.
+//   - any other table: identity is derived from table, row id, and the
+//     row's updated_at version stamp when the record carries one, so
+//     the sparse fallback poll of the same row version collapses into
+//     the Realtime-delivered item. A DELETE carries the change type in
+//     its identity even then: under full replica identity its old
+//     record holds the deleted row's last updated_at, and stamping it
+//     with the bare version would collide with that row's delivered
+//     INSERT/UPDATE item and swallow the delete notification.
+//     Redeliveries of the same DELETE derive the same stamp and still
+//     dedupe against each other. Records without a usable updated_at
+//     (for example a DELETE old-key record) fall back to table, row id,
+//     change type, and commit timestamp, which is stable across a
+//     redelivery of the same change.
 //
 // DELETE changes may carry only the old row key; the old record is
 // consulted when the new record has no id.
@@ -115,6 +126,19 @@ func MessageFromChange(ev realtime.ChangeEvent) (EnqueueInput, error) {
 		}
 		if id == "" {
 			return EnqueueInput{}, fmt.Errorf("delivery: change for table %q has no record id", ev.Table)
+		}
+		if updated := recordString(record, "updated_at"); updated != "" {
+			if t, perr := time.Parse(time.RFC3339Nano, updated); perr == nil {
+				if strings.EqualFold(ev.Type, realtime.EventDelete) {
+					in.EventID = fmt.Sprintf("%s:%s:%s@%d", ev.Table, id, strings.ToLower(ev.Type), t.UnixNano())
+				} else {
+					in.EventID = fmt.Sprintf("%s:%s@%d", ev.Table, id, t.UnixNano())
+				}
+				if raw, err := marshalRecord(record); err == nil {
+					in.Payload = raw
+				}
+				return in, nil
+			}
 		}
 		ts := ""
 		if !ev.CommitTimestamp.IsZero() {

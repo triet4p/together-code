@@ -21,7 +21,9 @@ and a nonzero exit.
 | Scoped access token (optional) | `TC_SUPABASE_ACCESS_TOKEN` | `supabase_access_token` | empty |
 | Loopback listen address | `TC_DAEMON_LISTEN_ADDR` | `listen_addr` | `127.0.0.1:18765` |
 | Local API token file | `TC_DAEMON_TOKEN_PATH` | `token_path` | `<workspace>/.tmp/daemon/token` |
-| Sparse poll interval | `TC_DAEMON_POLL_INTERVAL` | `poll_interval` | `20s` |
+| Sparse poll interval | `TC_DAEMON_POLL_INTERVAL` | `poll_interval` | `20s` (must be 15–30s) |
+| Fallback active interval | `TC_DAEMON_FALLBACK_ACTIVE_INTERVAL` | `fallback_active_interval` | `5s` |
+| Fallback backoff max | `TC_DAEMON_FALLBACK_BACKOFF_MAX` | `fallback_backoff_max` | `5m` |
 | Heartbeat interval | `TC_DAEMON_HEARTBEAT_INTERVAL` | `heartbeat_interval` | `15s` |
 | Reconnect backoff min | `TC_DAEMON_RECONNECT_BACKOFF_MIN` | `reconnect_backoff_min` | `1s` |
 | Reconnect backoff max | `TC_DAEMON_RECONNECT_BACKOFF_MAX` | `reconnect_backoff_max` | `30s` |
@@ -57,6 +59,10 @@ All runtime state lives in `<workspace>/.tmp/daemon/`:
 - `endpoint.json` — extension discovery document (see
   "Loopback transport" below); rewritten on each start, removed on
   graceful shutdown, and contains no secret.
+- `fallback-cursor.json` — sparse-fallback reconciliation cursors (per-table
+  `(updated_at, id)` positions, rewritten atomically after each successful
+  batch); a corrupt file is a startup error, a file for another workspace
+  is ignored.
 
 This directory is gitignored via the `.tmp/` entry in the repository
 `.gitignore`, so `git status` stays clean for workspaces in this
@@ -132,7 +138,10 @@ is idempotent: the same identity arriving via Realtime redelivery or
 via the sparse fallback collapses to one item. Identity derivation
 (`MessageFromChange`, `InboxInput`) uses the `events.event_id` column
 when present, the inbox row's `dedup_key` plus row id for inbox rows,
-and a table/id/type/commit-timestamp derivation for other tables.
+and a table/id/updated_at version derivation for other tables (falling
+back to type/commit-timestamp for records without a usable
+`updated_at`, such as DELETE old-key records), so the fallback poll of
+the same row version collapses into the Realtime-delivered item.
 
 All paths consult one shared bounded seen-store (`internal/dedup`):
 capacity 4096 keys and a 24h per-key TTL by default (both the
@@ -146,9 +155,44 @@ fallback reconciliation path rather than by persisted queue state.
 its own goroutine (the subscriber read loop never blocks on it) and
 forwards the coalesced `ReconcileRequired()` signal to a callback. The
 daemon entry point starts the realtime subscriber and drains it
-through `Consume` (with no reconcile callback yet — the sparse
-fallback owns that signal), and exposes queue counters on the health
-endpoint.
+through `Consume` with the sparse fallback's `Trigger` as that
+callback, and exposes queue counters on the health endpoint.
+
+## Sparse fallback reconciliation
+
+`internal/fallback` polls PostgREST for rows changed since each
+table's cursor — inbox, questions, events, agents, and tasks, the
+tables delivery and question waiters consume (plans and task
+dependencies are read on demand and are not polled). Each pass fetches
+one bounded batch per table ordered by `(updated_at, id)`, feeds rows
+through the same queue and question-waiter wake path as Realtime
+(identities derived identically, so Realtime-delivered rows are
+deduped, never redelivered), and advances a table's cursor only after
+its batch was fully processed and persisted to `fallback-cursor.json`;
+an error mid-batch leaves the cursor unchanged and the retry refetches
+the batch. Only pending inbox rows are offered to the queue — delivered
+or acked rows were already handed out and must not resurrect after a
+restart.
+
+Cadence follows the Realtime connection state: sparse (the configured
+`poll_interval`, 15–30s, default 20s) while healthy, active
+(`fallback_active_interval`, default 5s) while degraded or down, back
+to sparse on recovery. The subscriber's `ReconcileRequired()` signal
+and explicit triggers run an immediate pass. Failed passes back off
+exponentially with equal jitter up to `fallback_backoff_max`; the
+PostgREST client separately owns per-request transient retries, so
+pass spacing and request retries never compound into a storm. Passes
+are sequential (single-flight per table), and health reports the mode,
+last success, consecutive failures, and per-table cursor positions.
+
+On restart the poller resumes from the persisted cursors rather than
+relying on the process-local dedup store (4096 keys / 24h retention),
+which does not survive a restart. The only replay window is a crash
+between enqueue and cursor persist, bounded by one batch per table;
+those rows refetch and collapse by queue identity if still pending.
+Every workspace table carries `(updated_at, id)` cursor columns; the
+`0003` migration adds matching `(workspace_id, updated_at, id)` indexes
+for the polled tables.
 
 ## Loopback transport
 

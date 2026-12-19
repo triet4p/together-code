@@ -22,6 +22,7 @@ import (
 
 	"togethercode/daemon/internal/config"
 	"togethercode/daemon/internal/delivery"
+	"togethercode/daemon/internal/fallback"
 	"togethercode/daemon/internal/health"
 	"togethercode/daemon/internal/heartbeat"
 	"togethercode/daemon/internal/identity"
@@ -175,6 +176,31 @@ func run() int {
 		return 1
 	}
 
+	// Sparse PostgREST reconciliation: feeds the same delivery queue
+	// and question waiters as Realtime, switches cadence on the
+	// subscriber's connection state, and wakes immediately on the
+	// subscriber's reconcile signal. Cursors persist in the state
+	// directory so a restart resumes without loss or replay.
+	fallbackPoller, err := fallback.New(fallback.Config{
+		Fetcher:        pgClient,
+		Queue:          deliveryQueue,
+		WorkspaceID:    workspaceID,
+		CursorPath:     filepath.Join(cfg.StateDir(), "fallback-cursor.json"),
+		SparseInterval: cfg.PollInterval,
+		ActiveInterval: cfg.FallbackActive,
+		BackoffMax:     cfg.FallbackBackoffMax,
+		StateFunc: func() string {
+			return realtimeClient.Status().State
+		},
+		Reconcile: realtimeClient.ReconcileRequired(),
+		Notifier:  proxyService,
+		Logger:    logger,
+	})
+	if err != nil {
+		logger.Error("fallback poller init failed", "error", err)
+		return 1
+	}
+
 	listener, err := transport.Listen(cfg.ListenAddr)
 	if err != nil {
 		if isAddrInUse(err) {
@@ -206,6 +232,9 @@ func run() int {
 				components[k] = v
 			}
 			components["realtime"] = realtimeClient.Status().State
+			for k, v := range fallbackPoller.HealthComponents() {
+				components[k] = v
+			}
 			if transportServer != nil {
 				for k, v := range transportServer.HealthComponents() {
 					components[k] = v
@@ -237,6 +266,8 @@ func run() int {
 		"poll_interval", cfg.PollInterval.String(),
 		"heartbeat_interval", cfg.HeartbeatInterval.String(),
 		"long_poll_timeout", cfg.LongPollTimeout.String(),
+		"fallback_sparse_interval", cfg.PollInterval.String(),
+		"fallback_active_interval", cfg.FallbackActive.String(),
 	)
 
 	serverErr := make(chan error, 1)
@@ -252,6 +283,11 @@ func run() int {
 	realtimeDone := make(chan error, 1)
 	go func() {
 		realtimeDone <- realtimeClient.Run(ctx)
+	}()
+
+	fallbackDone := make(chan error, 1)
+	go func() {
+		fallbackDone <- fallbackPoller.Run(ctx)
 	}()
 
 	// Fan realtime changes out to both consumers: the delivery
@@ -281,7 +317,7 @@ func run() int {
 
 	consumeDone := make(chan error, 1)
 	go func() {
-		consumeDone <- deliveryQueue.Consume(ctx, queueEvents, realtimeClient.ReconcileRequired(), nil, logger)
+		consumeDone <- deliveryQueue.Consume(ctx, queueEvents, realtimeClient.ReconcileRequired(), fallbackPoller.Trigger, logger)
 	}()
 
 	select {
@@ -298,6 +334,9 @@ func run() int {
 		}
 		<-realtimeDone
 		<-fanoutDone
+		if fbErr := <-fallbackDone; fbErr != nil && !errors.Is(fbErr, context.Canceled) {
+			logger.Error("fallback poller ended with error", "error", fbErr)
+		}
 	case serveErr := <-serverErr:
 		if serveErr != nil {
 			logger.Error("http server failed", "error", serveErr)

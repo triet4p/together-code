@@ -38,6 +38,12 @@ func TestDefaultsApplied(t *testing.T) {
 	if cfg.PollInterval != DefaultPollInterval || cfg.HeartbeatInterval != DefaultHeartbeat {
 		t.Errorf("intervals = %v/%v, want defaults", cfg.PollInterval, cfg.HeartbeatInterval)
 	}
+	if cfg.PollInterval != 20*time.Second {
+		t.Errorf("sparse poll default = %v, want 20s (inside the 15-30s contract)", cfg.PollInterval)
+	}
+	if cfg.FallbackActive != DefaultFallbackActive || cfg.FallbackBackoffMax != DefaultFallbackBackoffMax {
+		t.Errorf("fallback cadence = %v/%v, want defaults %v/%v", cfg.FallbackActive, cfg.FallbackBackoffMax, DefaultFallbackActive, DefaultFallbackBackoffMax)
+	}
 	if !strings.HasSuffix(cfg.TokenPath, filepath.Join(".tmp", "daemon", "token")) {
 		t.Errorf("TokenPath = %q, want default under state dir", cfg.TokenPath)
 	}
@@ -127,6 +133,11 @@ func TestValidationRejectsBadValuesWithoutLeakingSecrets(t *testing.T) {
 			m[EnvBackoffMin] = "10s"
 			m[EnvBackoffMax] = "5s"
 		}},
+		{"sparse poll above range", func(m map[string]string) { m[EnvPollInterval] = "31s" }},
+		{"sparse poll below range", func(m map[string]string) { m[EnvPollInterval] = "14s" }},
+		{"fallback active not below sparse", func(m map[string]string) { m[EnvFallbackActive] = "20s" }},
+		{"fallback active below minimum", func(m map[string]string) { m[EnvFallbackActive] = "500ms" }},
+		{"fallback backoff below active", func(m map[string]string) { m[EnvFallbackBackoffMax] = "1s" }},
 		{"missing workspace dir", func(m map[string]string) {
 			m[EnvWorkspaceDir] = filepath.Join(ws, "does-not-exist")
 		}},
