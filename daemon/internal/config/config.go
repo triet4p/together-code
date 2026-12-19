@@ -34,6 +34,7 @@ const (
 	EnvBackoffMin          = "TC_DAEMON_RECONNECT_BACKOFF_MIN"
 	EnvBackoffMax          = "TC_DAEMON_RECONNECT_BACKOFF_MAX"
 	EnvShutdownTimeout     = "TC_DAEMON_SHUTDOWN_TIMEOUT"
+	EnvLongPollTimeout     = "TC_DAEMON_LONG_POLL_TIMEOUT"
 )
 
 // Defaults applied when neither file, environment, nor overrides set a value.
@@ -44,6 +45,7 @@ const (
 	DefaultBackoffMin      = 1 * time.Second
 	DefaultBackoffMax      = 30 * time.Second
 	DefaultShutdownTimeout = 10 * time.Second
+	DefaultLongPollTimeout = 25 * time.Second
 )
 
 // Config is the validated daemon configuration.
@@ -59,6 +61,7 @@ type Config struct {
 	ReconnectBackoffMin time.Duration
 	ReconnectBackoffMax time.Duration
 	ShutdownTimeout     time.Duration
+	LongPollTimeout     time.Duration
 }
 
 // StateDir returns the per-workspace runtime state directory holding the
@@ -108,6 +111,7 @@ type fileConfig struct {
 	ReconnectBackoffMin *string `json:"reconnect_backoff_min"`
 	ReconnectBackoffMax *string `json:"reconnect_backoff_max"`
 	ShutdownTimeout     *string `json:"shutdown_timeout"`
+	LongPollTimeout     *string `json:"long_poll_timeout"`
 }
 
 // Load builds a validated Config from defaults, file, environment, and
@@ -128,6 +132,7 @@ func Load(ctx context.Context, opts Options) (Config, error) {
 		ReconnectBackoffMin: DefaultBackoffMin,
 		ReconnectBackoffMax: DefaultBackoffMax,
 		ShutdownTimeout:     DefaultShutdownTimeout,
+		LongPollTimeout:     DefaultLongPollTimeout,
 	}
 
 	filePath := opts.ConfigFile
@@ -199,6 +204,7 @@ func loadFile(path string, cfg *Config) error {
 		{"reconnect_backoff_min", fc.ReconnectBackoffMin, &cfg.ReconnectBackoffMin},
 		{"reconnect_backoff_max", fc.ReconnectBackoffMax, &cfg.ReconnectBackoffMax},
 		{"shutdown_timeout", fc.ShutdownTimeout, &cfg.ShutdownTimeout},
+		{"long_poll_timeout", fc.LongPollTimeout, &cfg.LongPollTimeout},
 	} {
 		if d.raw == nil {
 			continue
@@ -234,6 +240,7 @@ func applyEnv(lookup func(string) (string, bool), cfg *Config) error {
 		{EnvBackoffMin, "reconnect_backoff_min", &cfg.ReconnectBackoffMin},
 		{EnvBackoffMax, "reconnect_backoff_max", &cfg.ReconnectBackoffMax},
 		{EnvShutdownTimeout, "shutdown_timeout", &cfg.ShutdownTimeout},
+		{EnvLongPollTimeout, "long_poll_timeout", &cfg.LongPollTimeout},
 	}
 	for _, d := range durs {
 		v, ok := lookup(d.env)
@@ -326,6 +333,7 @@ func (c *Config) validate(ctx context.Context) error {
 		{"reconnect_backoff_min", c.ReconnectBackoffMin},
 		{"reconnect_backoff_max", c.ReconnectBackoffMax},
 		{"shutdown_timeout", c.ShutdownTimeout},
+		{"long_poll_timeout", c.LongPollTimeout},
 	} {
 		if d.v <= 0 {
 			return fmt.Errorf("config: %s must be positive: %w", d.name, errInvalid)

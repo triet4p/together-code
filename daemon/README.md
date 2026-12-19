@@ -26,6 +26,7 @@ and a nonzero exit.
 | Reconnect backoff min | `TC_DAEMON_RECONNECT_BACKOFF_MIN` | `reconnect_backoff_min` | `1s` |
 | Reconnect backoff max | `TC_DAEMON_RECONNECT_BACKOFF_MAX` | `reconnect_backoff_max` | `30s` |
 | Shutdown timeout | `TC_DAEMON_SHUTDOWN_TIMEOUT` | `shutdown_timeout` | `10s` |
+| Long-poll timeout | `TC_DAEMON_LONG_POLL_TIMEOUT` | `long_poll_timeout` | `25s` |
 
 Flags: `-workspace`, `-listen`, `-config`, `-version`. Flags accept only
 non-secret values; secrets are read from the file or the environment and
@@ -53,6 +54,9 @@ All runtime state lives in `<workspace>/.tmp/daemon/`:
   workspace id, listen address, start time).
 - `token` — local loopback API token, generated once (restrictive
   permissions) and preserved across restarts.
+- `endpoint.json` — extension discovery document (see
+  "Loopback transport" below); rewritten on each start, removed on
+  graceful shutdown, and contains no secret.
 
 This directory is gitignored via the `.tmp/` entry in the repository
 `.gitignore`, so `git status` stays clean for workspaces in this
@@ -76,7 +80,9 @@ ownership token.
 statuses. It contains no secrets or upstream URLs. Live component
 statuses can be supplied per request through `ComponentsFunc` (merged
 over the static map), which is the wiring point for the realtime
-subscriber's connection state.
+subscriber's connection state. As served by the daemon entry point the
+endpoint sits behind the same token auth as every other transport
+endpoint; the standalone `health.Handler` itself performs no auth.
 
 ## Realtime subscriber
 
@@ -139,10 +145,81 @@ fallback reconciliation path rather than by persisted queue state.
 `Queue.Consume` drains a realtime dispatch channel into the queue in
 its own goroutine (the subscriber read loop never blocks on it) and
 forwards the coalesced `ReconcileRequired()` signal to a callback. The
-daemon entry point constructs the queue and exposes its counters on
-the health endpoint, but does not start the realtime subscriber yet —
-that wiring belongs with the loopback transport that owns the client
-lifecycle.
+daemon entry point starts the realtime subscriber and drains it
+through `Consume` (with no reconcile callback yet — the sparse
+fallback owns that signal), and exposes queue counters on the health
+endpoint.
+
+## Loopback transport
+
+`internal/transport` is the extension-facing HTTP API on the same
+loopback listener as health. It binds a literal loopback IP only —
+non-loopback listen addresses are refused before any socket opens, in
+both config validation and the transport itself. Every endpoint
+(including health) requires `Authorization: Bearer <token>` with the
+daemon token compared in constant time; missing or wrong credentials
+get a generic `401 {"error":"unauthorized"}` with no detail. The token
+file lives in the workspace `.tmp/daemon/` directory (gitignored via
+`.tmp/`), is daemon-generated and unguessable, uses restrictive
+permissions, and its value is never logged.
+
+Discovery: on startup the daemon writes `endpoint.json` beside the
+token file. The extension reads it to find the transport without
+scanning ports or guessing addresses:
+
+```json
+{
+  "listen_addr": "127.0.0.1:18765",
+  "base_url": "http://127.0.0.1:18765",
+  "token_file": "/absolute/path/to/workspace/.tmp/daemon/token",
+  "workspace_id": "…"
+}
+```
+
+The token value is read from `token_file`, never copied into the
+discovery document. The file is removed on graceful shutdown.
+
+Endpoints (request/response bodies are JSON; unknown fields and
+oversized bodies are rejected):
+
+| Endpoint | Body | Response |
+|---|---|---|
+| `POST /sessions/register` | `{"session_id": "…", "role": "main"}` (`role` is `main` or `subagent`) | `{"session_id", "role", "registered": true}` |
+| `POST /sessions/unregister` | `{"session_id": "…"}` | `{"session_id", "registered": false}` (idempotent) |
+| `POST /messages/poll` | `{"session_id": "…", "timeout_ms": 25000}` (`timeout_ms` optional) | `{"messages": [envelope, …], "timed_out": bool}` |
+| `POST /messages/ack` | `{"event_id": "…"}` | `{"event_id", "seq", "state": "acked"}` |
+| `GET /health` | — | health payload |
+
+The shared event envelope is exactly `{"seq", "event_id", "kind",
+"payload"}` — `payload` is the queued message JSON (or `{}`).
+
+Session routing: register the OMP `session_id` with its role on
+session start and unregister on shutdown; re-registration after
+`/new` or a reconnect simply registers the fresh session id. Exactly
+one main session is eligible at a time — registering a new main
+supersedes the previous one. Only the registered main session
+receives queued external messages. Subagent and unknown sessions
+long-polling wait out the same hold and receive an empty
+`timed_out: true` response, so no content leaks by body or timing.
+
+Long-poll: `POST /messages/poll` holds up to the configured timeout
+(default 25s, `TC_DAEMON_LONG_POLL_TIMEOUT`; a per-request
+`timeout_ms` may only shorten it). It returns as soon as queued
+messages are due, in `seq` order, marking them delivered in the
+queue; on timeout it returns empty. Client disconnect cancels the
+wait immediately, and daemon shutdown releases in-flight polls with
+an empty response. Concurrent polls are safe: each due item is handed
+to exactly one poll, while delivered-but-unacked items redeliver
+later with the same `event_id` (at-least-once; receivers dedup).
+
+Ack: `POST /messages/ack` keyed by `event_id` transitions queue state
+to `acked` (acked items never redeliver; re-ack is idempotent, unknown
+ids get `404`). When the delivery came from an inbox row, the ack is
+also persisted to PostgREST (`PATCH inbox` by `workspace_id` +
+`dedup_key`, setting `status=acked` and `acked_at`) before the queue
+transitions — a persistence failure answers `502` with queue state
+untouched so the client can retry. Other deliveries have no inbox row
+to update and their ack stays queue-local.
 
 ## Heartbeat writes
 
@@ -158,9 +235,9 @@ heartbeat when an agent registration is configured. Consecutive
 failed beats at the missed threshold (default 3) mark the agent
 `stale` with a best-effort write; explicit shutdown writes
 `attention_needed`. Silence is never converted into a task state.
-The entry point starts the workspace heartbeat loop; agent
-registration (session-scoped) is supplied by later transport wiring,
-not by the entry point.
+The entry point starts the workspace heartbeat loop. Session-scoped
+agent registration beyond transport session routing is supplied by
+later proxy wiring, not by the entry point.
 
 ## Logs
 

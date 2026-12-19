@@ -13,8 +13,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -30,7 +28,9 @@ import (
 	"togethercode/daemon/internal/instance"
 	"togethercode/daemon/internal/logging"
 	"togethercode/daemon/internal/postgrest"
+	"togethercode/daemon/internal/realtime"
 	"togethercode/daemon/internal/tokenfile"
+	"togethercode/daemon/internal/transport"
 )
 
 func main() {
@@ -108,9 +108,8 @@ func run() int {
 
 	// Delivery queue state and the liveness writer are constructed
 	// here; the queue's health counters ride the health endpoint. The
-	// realtime subscriber is not started by this entry point yet: its
-	// dispatch channel is drained through delivery.Queue.Consume by
-	// the transport wiring that owns the Realtime client lifecycle.
+	// realtime subscriber drains into the queue below, and the
+	// loopback transport serves queued messages to the extension.
 	deliveryQueue, err := delivery.New(delivery.Config{})
 	if err != nil {
 		logger.Error("delivery queue init failed", "error", err)
@@ -141,7 +140,29 @@ func run() int {
 		return 1
 	}
 
-	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	// The realtime heartbeat must respect the protocol maximum; an
+	// out-of-range configured interval falls back to the subscriber
+	// default rather than failing startup.
+	realtimeHeartbeat := cfg.HeartbeatInterval
+	if realtimeHeartbeat <= 0 || realtimeHeartbeat > realtime.MaxHeartbeatInterval {
+		realtimeHeartbeat = 0
+	}
+	realtimeClient, err := realtime.New(realtime.Config{
+		SupabaseURL:         cfg.SupabaseURL,
+		APIKey:              cfg.SupabaseAPIKey,
+		AccessToken:         cfg.SupabaseAccessToken,
+		WorkspaceID:         workspaceID,
+		HeartbeatInterval:   realtimeHeartbeat,
+		ReconnectBackoffMin: cfg.ReconnectBackoffMin,
+		ReconnectBackoffMax: cfg.ReconnectBackoffMax,
+		Logger:              logger,
+	})
+	if err != nil {
+		logger.Error("realtime client init failed", "error", err)
+		return 1
+	}
+
+	listener, err := transport.Listen(cfg.ListenAddr)
 	if err != nil {
 		if isAddrInUse(err) {
 			logger.Info("listen address already in use; another instance is serving",
@@ -151,6 +172,7 @@ func run() int {
 		logger.Error("listen failed", "error", err)
 		return 1
 	}
+	var transportServer *transport.Server
 	state := health.State{
 		PID:         os.Getpid(),
 		WorkspaceID: workspaceID,
@@ -170,12 +192,29 @@ func run() int {
 			for k, v := range heartbeatScheduler.HealthComponents() {
 				components[k] = v
 			}
+			components["realtime"] = realtimeClient.Status().State
+			if transportServer != nil {
+				for k, v := range transportServer.HealthComponents() {
+					components[k] = v
+				}
+			}
 			return components
 		},
 	}
-	server := &http.Server{
-		Handler:           health.Handler(state),
-		ReadHeaderTimeout: 5 * time.Second,
+	transportServer, err = transport.New(transport.Config{
+		Token:         token,
+		Queue:         deliveryQueue,
+		PollTimeout:   cfg.LongPollTimeout,
+		Health:        health.Handler(state),
+		AckPersister:  pgClient,
+		DiscoveryPath: filepath.Join(cfg.StateDir(), "endpoint.json"),
+		TokenPath:     cfg.TokenPath,
+		WorkspaceID:   workspaceID,
+		Logger:        logger,
+	})
+	if err != nil {
+		logger.Error("loopback transport init failed", "error", err)
+		return 1
 	}
 	logger.Info("daemon started",
 		"pid", os.Getpid(),
@@ -183,16 +222,27 @@ func run() int {
 		"listen_addr", listener.Addr().String(),
 		"poll_interval", cfg.PollInterval.String(),
 		"heartbeat_interval", cfg.HeartbeatInterval.String(),
+		"long_poll_timeout", cfg.LongPollTimeout.String(),
 	)
 
 	serverErr := make(chan error, 1)
 	go func() {
-		serverErr <- server.Serve(listener)
+		serverErr <- transportServer.Serve(listener)
 	}()
 
 	heartbeatDone := make(chan error, 1)
 	go func() {
 		heartbeatDone <- heartbeatScheduler.Run(ctx)
+	}()
+
+	realtimeDone := make(chan error, 1)
+	go func() {
+		realtimeDone <- realtimeClient.Run(ctx)
+	}()
+
+	consumeDone := make(chan error, 1)
+	go func() {
+		consumeDone <- deliveryQueue.Consume(ctx, realtimeClient.Events(), realtimeClient.ReconcileRequired(), nil, logger)
 	}()
 
 	select {
@@ -204,8 +254,12 @@ func run() int {
 		}
 		writeCancel()
 		<-heartbeatDone
+		if consumeErr := <-consumeDone; consumeErr != nil && !errors.Is(consumeErr, context.Canceled) {
+			logger.Error("delivery consume ended with error", "error", consumeErr)
+		}
+		<-realtimeDone
 	case serveErr := <-serverErr:
-		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		if serveErr != nil {
 			logger.Error("http server failed", "error", serveErr)
 			return 1
 		}
@@ -214,7 +268,7 @@ func run() int {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	if err := transportServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", "error", err)
 		return 1
 	}

@@ -238,7 +238,7 @@ func (c *Client) UpsertWorkspace(ctx context.Context, ws WorkspaceUpsert) error 
 	if err != nil {
 		return fmt.Errorf("postgrest: marshal workspace upsert: %w", err)
 	}
-	return c.do(ctx, "workspaces", "on_conflict=id", body)
+	return c.do(ctx, http.MethodPost, "workspaces", "on_conflict=id", body, "resolution=merge-duplicates,return=minimal")
 }
 
 // UpsertAgent registers or updates one agent row by
@@ -279,10 +279,10 @@ func (c *Client) UpsertAgent(ctx context.Context, ag AgentUpsert) error {
 	if err != nil {
 		return fmt.Errorf("postgrest: marshal agent upsert: %w", err)
 	}
-	return c.do(ctx, "agents", "on_conflict=workspace_id,agent_id", body)
+	return c.do(ctx, http.MethodPost, "agents", "on_conflict=workspace_id,agent_id", body, "resolution=merge-duplicates,return=minimal")
 }
 
-func (c *Client) do(ctx context.Context, table, query string, body []byte) error {
+func (c *Client) do(ctx context.Context, method, table, query string, body []byte, prefer string) error {
 	var lastErr error
 	for attempt := range c.retry.maxAttempts {
 		if attempt > 0 {
@@ -293,7 +293,7 @@ func (c *Client) do(ctx context.Context, table, query string, body []byte) error
 				return fmt.Errorf("postgrest: retry sleep for %s: %w", table, err)
 			}
 		}
-		status, _, retryable, err := c.attemptOnce(ctx, table, query, body)
+		status, _, retryable, err := c.attemptOnce(ctx, method, table, query, body, prefer)
 		if err == nil {
 			c.logger.Info("postgrest write ok", "table", table, "status", status)
 			return nil
@@ -311,16 +311,16 @@ func (c *Client) do(ctx context.Context, table, query string, body []byte) error
 	return fmt.Errorf("postgrest: %s write failed: %w", table, ErrTransport)
 }
 
-func (c *Client) attemptOnce(ctx context.Context, table, query string, body []byte) (int, string, bool, error) {
+func (c *Client) attemptOnce(ctx context.Context, method, table, query string, body []byte, prefer string) (int, string, bool, error) {
 	url := c.baseURL + "/rest/v1/" + table + "?" + query
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
 		return 0, "", false, fmt.Errorf("postgrest: build request for %s: %w", table, ErrInvalidConfig)
 	}
 	req.Header.Set("apikey", c.apiKey)
 	req.Header.Set("Authorization", "Bearer "+c.bearer())
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Prefer", "resolution=merge-duplicates,return=minimal")
+	req.Header.Set("Prefer", prefer)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
