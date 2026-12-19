@@ -58,6 +58,35 @@ func TestHealthPayload(t *testing.T) {
 	}
 }
 
+func TestHealthComponentsFuncMergesLiveStatus(t *testing.T) {
+	status := "down"
+	h := Handler(State{
+		PID:         4242,
+		WorkspaceID: "ws-1",
+		StartedAt:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		ListenAddr:  "127.0.0.1:18765",
+		Components:  map[string]string{"config": "ok", "realtime": "stale"},
+		ComponentsFunc: func() map[string]string {
+			return map[string]string{"realtime": status}
+		},
+	})
+	for _, want := range []string{"down", "healthy"} {
+		status = want
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+		var payload Payload
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Components["realtime"] != want {
+			t.Fatalf("realtime component = %q, want %q (live func must win)", payload.Components["realtime"], want)
+		}
+		if payload.Components["config"] != "ok" {
+			t.Fatalf("static components lost: %v", payload.Components)
+		}
+	}
+}
+
 func TestHealthRejectsNonGetAndUnknownPaths(t *testing.T) {
 	h := testHandler()
 	rec := httptest.NewRecorder()

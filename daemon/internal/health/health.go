@@ -19,6 +19,10 @@ type State struct {
 	StartedAt   time.Time
 	ListenAddr  string
 	Components  map[string]string
+	// ComponentsFunc, when set, supplies live component statuses merged
+	// over Components on every request (for example a subscriber's
+	// connection state). Values must be non-secret status strings.
+	ComponentsFunc func() map[string]string
 }
 
 // Payload is the JSON health response body.
@@ -36,9 +40,14 @@ type Payload struct {
 func Handler(state State) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		components := state.Components
-		if components == nil {
-			components = map[string]string{}
+		components := make(map[string]string, len(state.Components))
+		for k, v := range state.Components {
+			components[k] = v
+		}
+		if state.ComponentsFunc != nil {
+			for k, v := range state.ComponentsFunc() {
+				components[k] = v
+			}
 		}
 		payload := Payload{
 			OK:          true,
