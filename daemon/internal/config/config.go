@@ -1,0 +1,348 @@
+// Package config loads and validates daemon configuration.
+//
+// Precedence, from lowest to highest: built-in defaults, JSON config
+// file, environment variables, explicit caller overrides (command-line
+// flags in the daemon entry point). Secret values are accepted from the
+// file or the environment only; they are never accepted from flags, never
+// echoed in errors, and callers must not log them.
+package config
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Environment variable names read by Load.
+const (
+	EnvConfigFile          = "TC_DAEMON_CONFIG"
+	EnvWorkspaceDir        = "TC_WORKSPACE_DIR"
+	EnvSupabaseURL         = "TC_SUPABASE_URL"
+	EnvSupabaseAPIKey      = "TC_SUPABASE_API_KEY"
+	EnvSupabaseAccessToken = "TC_SUPABASE_ACCESS_TOKEN"
+	EnvListenAddr          = "TC_DAEMON_LISTEN_ADDR"
+	EnvTokenPath           = "TC_DAEMON_TOKEN_PATH"
+	EnvPollInterval        = "TC_DAEMON_POLL_INTERVAL"
+	EnvHeartbeatInterval   = "TC_DAEMON_HEARTBEAT_INTERVAL"
+	EnvBackoffMin          = "TC_DAEMON_RECONNECT_BACKOFF_MIN"
+	EnvBackoffMax          = "TC_DAEMON_RECONNECT_BACKOFF_MAX"
+	EnvShutdownTimeout     = "TC_DAEMON_SHUTDOWN_TIMEOUT"
+)
+
+// Defaults applied when neither file, environment, nor overrides set a value.
+const (
+	DefaultListenAddr      = "127.0.0.1:18765"
+	DefaultPollInterval    = 20 * time.Second
+	DefaultHeartbeat       = 15 * time.Second
+	DefaultBackoffMin      = 1 * time.Second
+	DefaultBackoffMax      = 30 * time.Second
+	DefaultShutdownTimeout = 10 * time.Second
+)
+
+// Config is the validated daemon configuration.
+type Config struct {
+	WorkspaceDir        string
+	SupabaseURL         string
+	SupabaseAPIKey      string
+	SupabaseAccessToken string
+	ListenAddr          string
+	TokenPath           string
+	PollInterval        time.Duration
+	HeartbeatInterval   time.Duration
+	ReconnectBackoffMin time.Duration
+	ReconnectBackoffMax time.Duration
+	ShutdownTimeout     time.Duration
+}
+
+// StateDir returns the per-workspace runtime state directory holding the
+// workspace identity, the single-instance lock, and the local token file.
+func (c Config) StateDir() string {
+	return filepath.Join(c.WorkspaceDir, ".tmp", "daemon")
+}
+
+// IdentityPath returns the stable workspace identity file path.
+func (c Config) IdentityPath() string {
+	return filepath.Join(c.StateDir(), "workspace-id")
+}
+
+// LockDir returns the single-instance lock directory path.
+func (c Config) LockDir() string {
+	return filepath.Join(c.StateDir(), "instance.lock")
+}
+
+// Overrides carries caller-provided values with the highest precedence.
+// Only non-secret fields may be supplied here.
+type Overrides struct {
+	WorkspaceDir string
+	ListenAddr   string
+}
+
+// Options controls Load. Nil fields fall back to os.LookupEnv.
+type Options struct {
+	// ConfigFile is the explicit JSON config file path. When empty,
+	// TC_DAEMON_CONFIG is consulted; when that is also empty, no file
+	// is read.
+	ConfigFile string
+	// LookupEnv resolves environment variables; nil means os.LookupEnv.
+	LookupEnv func(string) (string, bool)
+	// Overrides holds the highest-precedence non-secret values.
+	Overrides Overrides
+}
+
+type fileConfig struct {
+	WorkspaceDir        *string `json:"workspace_dir"`
+	SupabaseURL         *string `json:"supabase_url"`
+	SupabaseAPIKey      *string `json:"supabase_api_key"`
+	SupabaseAccessToken *string `json:"supabase_access_token"`
+	ListenAddr          *string `json:"listen_addr"`
+	TokenPath           *string `json:"token_path"`
+	PollInterval        *string `json:"poll_interval"`
+	HeartbeatInterval   *string `json:"heartbeat_interval"`
+	ReconnectBackoffMin *string `json:"reconnect_backoff_min"`
+	ReconnectBackoffMax *string `json:"reconnect_backoff_max"`
+	ShutdownTimeout     *string `json:"shutdown_timeout"`
+}
+
+// Load builds a validated Config from defaults, file, environment, and
+// overrides. Errors name the offending field and never contain secret
+// values.
+func Load(ctx context.Context, opts Options) (Config, error) {
+	if err := ctx.Err(); err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
+	lookup := opts.LookupEnv
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	cfg := Config{
+		ListenAddr:          DefaultListenAddr,
+		PollInterval:        DefaultPollInterval,
+		HeartbeatInterval:   DefaultHeartbeat,
+		ReconnectBackoffMin: DefaultBackoffMin,
+		ReconnectBackoffMax: DefaultBackoffMax,
+		ShutdownTimeout:     DefaultShutdownTimeout,
+	}
+
+	filePath := opts.ConfigFile
+	if filePath == "" {
+		if v, ok := lookup(EnvConfigFile); ok && strings.TrimSpace(v) != "" {
+			filePath = strings.TrimSpace(v)
+		}
+	}
+	if filePath != "" {
+		if err := ctx.Err(); err != nil {
+			return Config{}, fmt.Errorf("config: %w", err)
+		}
+		if err := loadFile(filePath, &cfg); err != nil {
+			return Config{}, err
+		}
+	}
+	if err := applyEnv(lookup, &cfg); err != nil {
+		return Config{}, err
+	}
+	if opts.Overrides.WorkspaceDir != "" {
+		cfg.WorkspaceDir = opts.Overrides.WorkspaceDir
+	}
+	if opts.Overrides.ListenAddr != "" {
+		cfg.ListenAddr = opts.Overrides.ListenAddr
+	}
+	if err := cfg.validate(ctx); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func loadFile(path string, cfg *Config) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("config: open config file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	var fc fileConfig
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fc); err != nil {
+		return fmt.Errorf("config: parse config file: %w", err)
+	}
+	if fc.WorkspaceDir != nil {
+		cfg.WorkspaceDir = *fc.WorkspaceDir
+	}
+	if fc.SupabaseURL != nil {
+		cfg.SupabaseURL = *fc.SupabaseURL
+	}
+	if fc.SupabaseAPIKey != nil {
+		cfg.SupabaseAPIKey = *fc.SupabaseAPIKey
+	}
+	if fc.SupabaseAccessToken != nil {
+		cfg.SupabaseAccessToken = *fc.SupabaseAccessToken
+	}
+	if fc.ListenAddr != nil {
+		cfg.ListenAddr = *fc.ListenAddr
+	}
+	if fc.TokenPath != nil {
+		cfg.TokenPath = *fc.TokenPath
+	}
+	for _, d := range []struct {
+		name string
+		raw  *string
+		dst  *time.Duration
+	}{
+		{"poll_interval", fc.PollInterval, &cfg.PollInterval},
+		{"heartbeat_interval", fc.HeartbeatInterval, &cfg.HeartbeatInterval},
+		{"reconnect_backoff_min", fc.ReconnectBackoffMin, &cfg.ReconnectBackoffMin},
+		{"reconnect_backoff_max", fc.ReconnectBackoffMax, &cfg.ReconnectBackoffMax},
+		{"shutdown_timeout", fc.ShutdownTimeout, &cfg.ShutdownTimeout},
+	} {
+		if d.raw == nil {
+			continue
+		}
+		v, err := time.ParseDuration(strings.TrimSpace(*d.raw))
+		if err != nil {
+			return fmt.Errorf("config: %s is not a valid duration: %w", d.name, err)
+		}
+		*d.dst = v
+	}
+	return nil
+}
+
+func applyEnv(lookup func(string) (string, bool), cfg *Config) error {
+	str := func(env string, dst *string) {
+		if v, ok := lookup(env); ok {
+			*dst = v
+		}
+	}
+	str(EnvWorkspaceDir, &cfg.WorkspaceDir)
+	str(EnvSupabaseURL, &cfg.SupabaseURL)
+	str(EnvSupabaseAPIKey, &cfg.SupabaseAPIKey)
+	str(EnvSupabaseAccessToken, &cfg.SupabaseAccessToken)
+	str(EnvListenAddr, &cfg.ListenAddr)
+	str(EnvTokenPath, &cfg.TokenPath)
+	durs := []struct {
+		env  string
+		name string
+		dst  *time.Duration
+	}{
+		{EnvPollInterval, "poll_interval", &cfg.PollInterval},
+		{EnvHeartbeatInterval, "heartbeat_interval", &cfg.HeartbeatInterval},
+		{EnvBackoffMin, "reconnect_backoff_min", &cfg.ReconnectBackoffMin},
+		{EnvBackoffMax, "reconnect_backoff_max", &cfg.ReconnectBackoffMax},
+		{EnvShutdownTimeout, "shutdown_timeout", &cfg.ShutdownTimeout},
+	}
+	for _, d := range durs {
+		v, ok := lookup(d.env)
+		if !ok {
+			continue
+		}
+		parsed, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil {
+			return fmt.Errorf("config: %s is not a valid duration: %w", d.name, err)
+		}
+		*d.dst = parsed
+	}
+	return nil
+}
+
+var errInvalid = errors.New("invalid value")
+
+func (c *Config) validate(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	c.WorkspaceDir = strings.TrimSpace(c.WorkspaceDir)
+	if c.WorkspaceDir == "" {
+		c.WorkspaceDir = "."
+	}
+	abs, err := filepath.Abs(c.WorkspaceDir)
+	if err != nil {
+		return fmt.Errorf("config: workspace_dir: %w", err)
+	}
+	c.WorkspaceDir = abs
+	info, err := os.Stat(c.WorkspaceDir)
+	if err != nil {
+		return fmt.Errorf("config: workspace_dir: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("config: workspace_dir is not a directory: %w", errInvalid)
+	}
+
+	c.SupabaseURL = strings.TrimSpace(c.SupabaseURL)
+	if c.SupabaseURL == "" {
+		return fmt.Errorf("config: supabase_url is required: %w", errInvalid)
+	}
+	u, err := url.Parse(c.SupabaseURL)
+	if err != nil {
+		return fmt.Errorf("config: supabase_url is not a valid URL: %w", errInvalid)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("config: supabase_url must use http or https: %w", errInvalid)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("config: supabase_url must include a host: %w", errInvalid)
+	}
+	if u.User != nil {
+		// Userinfo can embed credentials; reject without echoing it.
+		return fmt.Errorf("config: supabase_url must not contain userinfo: %w", errInvalid)
+	}
+	if u.Fragment != "" {
+		return fmt.Errorf("config: supabase_url must not contain a fragment: %w", errInvalid)
+	}
+
+	c.SupabaseAPIKey = strings.TrimSpace(c.SupabaseAPIKey)
+	if c.SupabaseAPIKey == "" {
+		return fmt.Errorf("config: supabase_api_key is required: %w", errInvalid)
+	}
+	c.SupabaseAccessToken = strings.TrimSpace(c.SupabaseAccessToken)
+
+	c.ListenAddr = strings.TrimSpace(c.ListenAddr)
+	if c.ListenAddr == "" {
+		return fmt.Errorf("config: listen_addr is required: %w", errInvalid)
+	}
+	host, port, err := net.SplitHostPort(c.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("config: listen_addr must be host:port: %w", errInvalid)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("config: listen_addr must be a loopback address: %w", errInvalid)
+	}
+	p, err := net.LookupPort("tcp", port)
+	if err != nil || p < 0 || p > 65535 {
+		return fmt.Errorf("config: listen_addr has an invalid port: %w", errInvalid)
+	}
+
+	for _, d := range []struct {
+		name string
+		v    time.Duration
+	}{
+		{"poll_interval", c.PollInterval},
+		{"heartbeat_interval", c.HeartbeatInterval},
+		{"reconnect_backoff_min", c.ReconnectBackoffMin},
+		{"reconnect_backoff_max", c.ReconnectBackoffMax},
+		{"shutdown_timeout", c.ShutdownTimeout},
+	} {
+		if d.v <= 0 {
+			return fmt.Errorf("config: %s must be positive: %w", d.name, errInvalid)
+		}
+	}
+	if c.ReconnectBackoffMax < c.ReconnectBackoffMin {
+		return fmt.Errorf("config: reconnect_backoff_max must be >= reconnect_backoff_min: %w", errInvalid)
+	}
+
+	c.TokenPath = strings.TrimSpace(c.TokenPath)
+	if c.TokenPath == "" {
+		c.TokenPath = filepath.Join(c.StateDir(), "token")
+	} else if !filepath.IsAbs(c.TokenPath) {
+		c.TokenPath = filepath.Join(c.WorkspaceDir, c.TokenPath)
+	}
+	if absToken, err := filepath.Abs(c.TokenPath); err == nil {
+		c.TokenPath = absToken
+	}
+	return nil
+}
