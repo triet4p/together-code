@@ -60,7 +60,13 @@ const (
 
 // Config is the validated daemon configuration.
 type Config struct {
-	WorkspaceDir        string
+	WorkspaceDir string
+	// SupabaseURL is the validated data-API base in canonical host
+	// form (scheme://host, no path). Config input may spell the
+	// same base as host, host/, host/rest/v1, or host/rest/v1/;
+	// Load normalizes all four to this form. The PostgREST client
+	// appends /rest/v1 itself, and Realtime WS derivation replaces
+	// the path, so neither downstream surface sees the suffix.
 	SupabaseURL         string
 	SupabaseAPIKey      string
 	SupabaseAccessToken string
@@ -320,6 +326,15 @@ func (c *Config) validate(ctx context.Context) error {
 	if u.Fragment != "" {
 		return fmt.Errorf("config: supabase_url must not contain a fragment: %w", errInvalid)
 	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return fmt.Errorf("config: supabase_url must not contain a query: %w", errInvalid)
+	}
+	switch u.Path {
+	case "", "/", "/rest/v1", "/rest/v1/":
+	default:
+		return fmt.Errorf("config: supabase_url path must be the host base or /rest/v1: %w", errInvalid)
+	}
+	c.SupabaseURL = u.Scheme + "://" + u.Host
 
 	c.SupabaseAPIKey = strings.TrimSpace(c.SupabaseAPIKey)
 	if c.SupabaseAPIKey == "" {

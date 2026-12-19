@@ -82,6 +82,50 @@ func TestEvidenceBodyShapedAndOversizeRejectedNoWrites(t *testing.T) {
 	}
 }
 
+// TestEvidenceDigestPrefixed128HexAccepted pins the digest length
+// rule: the 128-char cap applies to the hex part after the
+// optional algorithm prefix, and the whole value is bounded at
+// 149 chars (longest prefix + separator + longest hex part). A
+// 128-hex digest carrying a "sha512:" prefix (135 chars total)
+// is therefore valid, while an over-long hex part or an
+// over-total value is rejected before any write.
+func TestEvidenceDigestPrefixed128HexAcceptedAndCapsEnforced(t *testing.T) {
+	hex128 := strings.Repeat("ab", 64)
+	svc, mock := newService(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		switch r.URL.Path {
+		case "/rest/v1/tasks":
+			respond(w, 201, taskJSON(7, "pending"))
+		case "/rest/v1/events":
+			respond(w, 201, ``)
+		default:
+			respond(w, 404, `{}`)
+		}
+	})
+	ctx := context.Background()
+	for _, digest := range []string{
+		"sha512:" + hex128,
+		strings.Repeat("a", 20) + ":" + hex128,
+		hex128,
+	} {
+		if _, err := svc.CreateTask(ctx, proxy.CreateTaskInput{Title: "x", EvidenceDigest: strPtr(digest)}); err != nil {
+			t.Fatalf("valid digest %q... (%d chars): %v", digest[:min(len(digest), 12)], len(digest), err)
+		}
+	}
+	before := len(mock.requests())
+	for _, digest := range []string{
+		strings.Repeat("a", 129),
+		"sha512:" + strings.Repeat("a", 129),
+		strings.Repeat("a", 21) + ":" + hex128,
+	} {
+		if _, err := svc.CreateTask(ctx, proxy.CreateTaskInput{Title: "x", EvidenceDigest: strPtr(digest)}); !errors.Is(err, proxy.ErrInvalid) {
+			t.Fatalf("oversize digest (%d chars): err = %v, want ErrInvalid", len(digest), err)
+		}
+	}
+	if len(mock.requests()) != before {
+		t.Fatalf("rejected digests issued requests: %+v", mock.requests()[before:])
+	}
+}
+
 func TestCreateBlockedRequiresReasonAndEntryStateRules(t *testing.T) {
 	svc, mock := newService(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		respond(w, 500, `{}`)
@@ -89,6 +133,12 @@ func TestCreateBlockedRequiresReasonAndEntryStateRules(t *testing.T) {
 	ctx := context.Background()
 	if _, err := svc.CreateTask(ctx, proxy.CreateTaskInput{Title: "x", State: "blocked"}); !errors.Is(err, proxy.ErrInvalid) {
 		t.Fatalf("blocked create without reason: %v", err)
+	}
+	if _, err := svc.CreateTask(ctx, proxy.CreateTaskInput{Title: "x", State: "blocked", BlockedReason: strPtr("why")}); !errors.Is(err, proxy.ErrInvalid) {
+		t.Fatalf("blocked create with reason only: %v", err)
+	}
+	if _, err := svc.CreateTask(ctx, proxy.CreateTaskInput{Title: "x", State: "blocked", BlockedNextAction: strPtr("do x")}); !errors.Is(err, proxy.ErrInvalid) {
+		t.Fatalf("blocked create with next action only: %v", err)
 	}
 	if _, err := svc.CreateTask(ctx, proxy.CreateTaskInput{Title: "x", State: "done"}); !errors.Is(err, proxy.ErrInvalidTransition) {
 		t.Fatalf("create in done: %v", err)
@@ -202,6 +252,17 @@ func TestBlockedLifecycleExplicitReasonClearedOnUnblock(t *testing.T) {
 	}
 	if len(mock.writes()) != 0 {
 		t.Fatalf("blocked-without-reason issued writes: %+v", mock.writes())
+	}
+	// Blocked with only one of the two explicit fields: rejected,
+	// no write. Entering blocked needs both reason and next action.
+	if _, err := svc.UpdateTask(ctx, 7, proxy.UpdateTaskInput{State: strPtr("blocked"), BlockedReason: strPtr("why")}); !errors.Is(err, proxy.ErrInvalid) {
+		t.Fatalf("blocked with reason only: %v", err)
+	}
+	if _, err := svc.UpdateTask(ctx, 7, proxy.UpdateTaskInput{State: strPtr("blocked"), BlockedNextAction: strPtr("do x")}); !errors.Is(err, proxy.ErrInvalid) {
+		t.Fatalf("blocked with next action only: %v", err)
+	}
+	if len(mock.writes()) != 0 {
+		t.Fatalf("single-field blocked issued writes: %+v", mock.writes())
 	}
 	// Blocked with explicit reason + next action: accepted.
 	row, err := svc.UpdateTask(ctx, 7, proxy.UpdateTaskInput{

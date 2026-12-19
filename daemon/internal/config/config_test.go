@@ -116,6 +116,50 @@ func TestMissingRequiredConfig(t *testing.T) {
 	}
 }
 
+func TestSupabaseURLShapesNormalizeToHostBase(t *testing.T) {
+	ws := t.TempDir()
+	accepted := []struct{ in, want string }{
+		{"https://example.supabase.co", "https://example.supabase.co"},
+		{"https://example.supabase.co/", "https://example.supabase.co"},
+		{"https://example.supabase.co/rest/v1", "https://example.supabase.co"},
+		{"https://example.supabase.co/rest/v1/", "https://example.supabase.co"},
+		{"http://127.0.0.1:54321/rest/v1/", "http://127.0.0.1:54321"},
+	}
+	for _, tc := range accepted {
+		env := baseEnv(ws)
+		env[EnvSupabaseURL] = tc.in
+		cfg, err := Load(context.Background(), Options{LookupEnv: envLookup(env)})
+		if err != nil {
+			t.Errorf("accepted shape %q: Load: %v", tc.in, err)
+			continue
+		}
+		if cfg.SupabaseURL != tc.want {
+			t.Errorf("shape %q normalized to %q, want %q", tc.in, cfg.SupabaseURL, tc.want)
+		}
+	}
+	rejected := []string{
+		"https://example.co/rest/v1/inbox",
+		"https://example.co/other",
+		"https://example.co/REST/V1",
+		"https://example.co//rest/v1",
+		"https://example.co?apikey=x",
+		"https://example.co/rest/v1?select=id",
+		"https://example.co/#frag",
+	}
+	for _, in := range rejected {
+		env := baseEnv(ws)
+		env[EnvSupabaseURL] = in
+		_, err := Load(context.Background(), Options{LookupEnv: envLookup(env)})
+		if err == nil {
+			t.Errorf("rejected shape %q: Load succeeded, want error", in)
+			continue
+		}
+		if strings.Contains(err.Error(), fakeKey) {
+			t.Errorf("shape %q: error leaks secret: %v", in, err)
+		}
+	}
+}
+
 func TestValidationRejectsBadValuesWithoutLeakingSecrets(t *testing.T) {
 	ws := t.TempDir()
 	bad := []struct {

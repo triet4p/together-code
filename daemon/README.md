@@ -33,7 +33,12 @@ and a nonzero exit.
 Flags: `-workspace`, `-listen`, `-config`, `-version`. Flags accept only
 non-secret values; secrets are read from the file or the environment and
 must never be placed on a command line. Relative `token_path` values are
-resolved against the workspace folder.
+resolved against the workspace folder. `supabase_url` accepts the
+project host base spellings `https://<ref>.supabase.co`,
+`https://<ref>.supabase.co/`, `https://<ref>.supabase.co/rest/v1`, and
+`https://<ref>.supabase.co/rest/v1/`; all four normalize to the host
+base (the daemon appends `/rest/v1` itself). Any other path, a query,
+a fragment, or userinfo is rejected at startup.
 
 Example config file:
 
@@ -338,7 +343,9 @@ without writing.
 Evidence is accepted only as bounded reference strings —
 `evidence_link` (single-line link/path, ≤2048 chars),
 `evidence_ref_id` (single token, ≤256 chars), `evidence_digest`
-(optional `algo:` prefix plus 32/40/64/128 hex chars). Multiline,
+(optional `algo:` prefix plus 32/40/64/128 hex chars; the hex
+part is capped at 128 chars and the whole value, prefix
+included, at 149). Multiline,
 whitespace-bearing, or oversize values are rejected (`400`)
 before any write; body-shaped field names are rejected as unknown
 fields. Only the three reference columns are ever persisted — no

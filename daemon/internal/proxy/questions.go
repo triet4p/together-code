@@ -64,9 +64,11 @@ type CreateQuestionInput struct {
 }
 
 // WaitQuestionInput bounds one blocking wait. TimeoutMS, when set
-// and positive, is this wait's own deadline and wins over the
-// stored timeout_at; it may only shorten, never extend, the hold
-// beyond a stored deadline already reached.
+// and positive, is this wait's own deadline and overrides the
+// stored timeout_at entirely: a longer request timeout holds
+// past an earlier stored deadline, and a shorter one ends the
+// hold sooner. With neither set the wait holds until answer,
+// abort, or shutdown.
 type WaitQuestionInput struct {
 	WorkspaceID string
 	TimeoutMS   *int64

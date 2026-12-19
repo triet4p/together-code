@@ -39,12 +39,18 @@ func invalidf(format string, args ...any) error {
 
 // Bounds for reference-shaped and short-text fields.
 const (
-	MaxIDLength             = 256
-	MaxTitleLength          = 500
-	MaxBlockedFieldLength   = 1000
-	MaxEvidenceLinkLength   = 2048
-	MaxEvidenceRefIDLength  = 256
+	MaxIDLength            = 256
+	MaxTitleLength         = 500
+	MaxBlockedFieldLength  = 1000
+	MaxEvidenceLinkLength  = 2048
+	MaxEvidenceRefIDLength = 256
+	// MaxEvidenceDigestLength caps the hex part of an evidence
+	// digest, after any optional algorithm prefix is removed.
 	MaxEvidenceDigestLength = 128
+	// MaxEvidenceDigestTotalLength caps the whole digest value,
+	// prefix and separator included: the longest valid prefix
+	// (20 chars) plus ":" plus the longest hex part (128).
+	MaxEvidenceDigestTotalLength = 149
 )
 
 // Task states, in lifecycle order, with blocked as the explicit
@@ -225,14 +231,17 @@ func validEvidenceRefID(v string) (string, error) {
 
 // validEvidenceDigest accepts an optional algorithm prefix
 // (for example "sha256:") followed by hex of a standard digest
-// length (32/40/64/128 hex characters).
+// length (32/40/64/128 hex characters). The length cap applies
+// to the hex part after the optional prefix; the whole value,
+// prefix and separator included, is bounded by
+// MaxEvidenceDigestTotalLength.
 func validEvidenceDigest(v string) (string, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return "", invalidf("evidence_digest must not be empty when provided")
 	}
-	if utf8.RuneCountInString(v) > MaxEvidenceDigestLength {
-		return "", invalidf("evidence_digest exceeds %d characters", MaxEvidenceDigestLength)
+	if utf8.RuneCountInString(v) > MaxEvidenceDigestTotalLength {
+		return "", invalidf("evidence_digest exceeds %d characters", MaxEvidenceDigestTotalLength)
 	}
 	hexPart := v
 	if prefix, rest, found := strings.Cut(v, ":"); found {
@@ -240,6 +249,9 @@ func validEvidenceDigest(v string) (string, error) {
 			return "", invalidf("evidence_digest is not a valid digest reference")
 		}
 		hexPart = rest
+	}
+	if utf8.RuneCountInString(hexPart) > MaxEvidenceDigestLength {
+		return "", invalidf("evidence_digest hex part exceeds %d characters", MaxEvidenceDigestLength)
 	}
 	switch len(hexPart) {
 	case 32, 40, 64, 128:
