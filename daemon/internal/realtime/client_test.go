@@ -193,6 +193,13 @@ collectErrors:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after cancel")
 	}
+	// Run returning proves the client wrote phx_leave and closed; the
+	// mock observes it asynchronously, so poll briefly for the record
+	// instead of racing its reader goroutine.
+	waitFor(t, 2*time.Second, "mock observed phx_leave", func() bool {
+		_, leaves, _ := mock.snapshot()
+		return len(leaves) >= 1
+	})
 	_, leaves, _ := mock.snapshot()
 	foundLeave := false
 	for _, topic := range leaves {
@@ -232,6 +239,12 @@ func TestCancelSendsLeaveAndHeartbeatAcks(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after cancel")
 	}
+	// As above, the mock records the leave asynchronously after the
+	// client closes; poll for exactly the one expected record.
+	waitFor(t, 2*time.Second, "mock observed exactly one phx_leave", func() bool {
+		_, leaves, _ := mock.snapshot()
+		return len(leaves) == 1
+	})
 	_, leaves, heartbeats := mock.snapshot()
 	if len(leaves) != 1 {
 		t.Fatalf("leaves = %v, want exactly one phx_leave", leaves)

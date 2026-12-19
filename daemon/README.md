@@ -115,6 +115,53 @@ counter and `OnOverflow` callback fire, and a coalesced signal on
 `ReconcileRequired()` asks the caller to reconcile — the read loop never
 stalls.
 
+## Delivery queue and dedup
+
+`internal/delivery` owns the external-message lifecycle:
+`queued → delivered → acked`, monotonic `seq` assigned at enqueue,
+stable `event_id` across retries, ack by `event_id`, and
+timeout-retry (default ack timeout 30s, configurable) that redelivers
+the same `event_id` until acked. Acked items never redeliver. Enqueue
+is idempotent: the same identity arriving via Realtime redelivery or
+via the sparse fallback collapses to one item. Identity derivation
+(`MessageFromChange`, `InboxInput`) uses the `events.event_id` column
+when present, the inbox row's `dedup_key` plus row id for inbox rows,
+and a table/id/type/commit-timestamp derivation for other tables.
+
+All paths consult one shared bounded seen-store (`internal/dedup`):
+capacity 4096 keys and a 24h per-key TTL by default (both the
+configurable bounds), oldest-first eviction, no unbounded growth.
+Acked queue records are pruned at the same retention boundary;
+queued/delivered items are never pruned. The queue and seen-store are
+process-local: after a restart, missed rows are recovered by the
+fallback reconciliation path rather than by persisted queue state.
+
+`Queue.Consume` drains a realtime dispatch channel into the queue in
+its own goroutine (the subscriber read loop never blocks on it) and
+forwards the coalesced `ReconcileRequired()` signal to a callback. The
+daemon entry point constructs the queue and exposes its counters on
+the health endpoint, but does not start the realtime subscriber yet —
+that wiring belongs with the loopback transport that owns the client
+lifecycle.
+
+## Heartbeat writes
+
+`internal/postgrest` is a minimal stdlib PostgREST write client
+(apikey header plus optional scoped bearer token from config, never
+logged; transient failures retry with exponential backoff + jitter).
+`internal/heartbeat` schedules liveness writes on the configured
+heartbeat interval (default 15s): the workspace registry upsert
+(`workspaces.id` + `display_name`, so the phone selects workspaces by
+name while routing keys on `workspace_id` — the entry point defaults
+the display name to the workspace folder name) followed by the agent
+heartbeat when an agent registration is configured. Consecutive
+failed beats at the missed threshold (default 3) mark the agent
+`stale` with a best-effort write; explicit shutdown writes
+`attention_needed`. Silence is never converted into a task state.
+The entry point starts the workspace heartbeat loop; agent
+registration (session-scoped) is supplied by later transport wiring,
+not by the entry point.
+
 ## Logs
 
 Structured JSON via `log/slog` to stderr, with central redaction of

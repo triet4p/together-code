@@ -17,15 +17,19 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
 
 	"togethercode/daemon/internal/config"
+	"togethercode/daemon/internal/delivery"
 	"togethercode/daemon/internal/health"
+	"togethercode/daemon/internal/heartbeat"
 	"togethercode/daemon/internal/identity"
 	"togethercode/daemon/internal/instance"
 	"togethercode/daemon/internal/logging"
+	"togethercode/daemon/internal/postgrest"
 	"togethercode/daemon/internal/tokenfile"
 )
 
@@ -102,6 +106,41 @@ func run() int {
 	}
 	logger = logging.New(os.Stderr, slog.LevelInfo, cfg.SupabaseAPIKey, cfg.SupabaseAccessToken, token)
 
+	// Delivery queue state and the liveness writer are constructed
+	// here; the queue's health counters ride the health endpoint. The
+	// realtime subscriber is not started by this entry point yet: its
+	// dispatch channel is drained through delivery.Queue.Consume by
+	// the transport wiring that owns the Realtime client lifecycle.
+	deliveryQueue, err := delivery.New(delivery.Config{})
+	if err != nil {
+		logger.Error("delivery queue init failed", "error", err)
+		return 1
+	}
+	pgClient, err := postgrest.New(postgrest.Config{
+		BaseURL:     cfg.SupabaseURL,
+		APIKey:      cfg.SupabaseAPIKey,
+		AccessToken: cfg.SupabaseAccessToken,
+		Logger:      logger,
+		Redactor:    logging.NewRedactor(cfg.SupabaseAPIKey, cfg.SupabaseAccessToken, token),
+	})
+	if err != nil {
+		logger.Error("postgrest client init failed", "error", err)
+		return 1
+	}
+	// The workspace registry display name defaults to the workspace
+	// folder name; routing always keys on the stable workspace_id.
+	heartbeatScheduler, err := heartbeat.New(heartbeat.Config{
+		Writer:      pgClient,
+		WorkspaceID: workspaceID,
+		DisplayName: filepath.Base(cfg.WorkspaceDir),
+		Interval:    cfg.HeartbeatInterval,
+		Logger:      logger,
+	})
+	if err != nil {
+		logger.Error("heartbeat scheduler init failed", "error", err)
+		return 1
+	}
+
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		if isAddrInUse(err) {
@@ -123,6 +162,16 @@ func run() int {
 			"instance_lock": "ok",
 			"http":          "ok",
 		},
+		ComponentsFunc: func() map[string]string {
+			components := make(map[string]string)
+			for k, v := range deliveryQueue.HealthComponents() {
+				components[k] = v
+			}
+			for k, v := range heartbeatScheduler.HealthComponents() {
+				components[k] = v
+			}
+			return components
+		},
 	}
 	server := &http.Server{
 		Handler:           health.Handler(state),
@@ -141,9 +190,20 @@ func run() int {
 		serverErr <- server.Serve(listener)
 	}()
 
+	heartbeatDone := make(chan error, 1)
+	go func() {
+		heartbeatDone <- heartbeatScheduler.Run(ctx)
+	}()
+
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown signal received")
+		shutdownWriteCtx, writeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := heartbeatScheduler.Shutdown(shutdownWriteCtx); err != nil {
+			logger.Error("heartbeat shutdown write failed", "error", err)
+		}
+		writeCancel()
+		<-heartbeatDone
 	case serveErr := <-serverErr:
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			logger.Error("http server failed", "error", serveErr)
