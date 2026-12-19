@@ -1,0 +1,4 @@
+# Pinned Ruff version for the native aw-swe runs. This file is the
+# single source of the pin; the adapter embeds it and exposes the
+# value as RUFF_VERSION, so checks and gates share one pin.
+ruff = "0.11.13"
