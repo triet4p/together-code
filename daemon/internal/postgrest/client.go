@@ -44,6 +44,9 @@ var (
 	ErrHTTPStatus    = errors.New("postgrest: unexpected HTTP status")
 	ErrUnauthorized  = errors.New("postgrest: unauthorized")
 	ErrTransport     = errors.New("postgrest: transport failure")
+	// ErrNotFound reports a query that matched zero rows where a row
+	// was required (a single-row read or a patch by identity).
+	ErrNotFound = errors.New("postgrest: not found")
 )
 
 // HTTPError surfaces a non-success PostgREST response. Body is a short,
@@ -245,35 +248,9 @@ func (c *Client) UpsertWorkspace(ctx context.Context, ws WorkspaceUpsert) error 
 // (workspace_id, agent_id), carrying role, session, status, and the
 // liveness timestamp.
 func (c *Client) UpsertAgent(ctx context.Context, ag AgentUpsert) error {
-	workspaceID := strings.TrimSpace(ag.WorkspaceID)
-	agentID := strings.TrimSpace(ag.AgentID)
-	role := strings.TrimSpace(ag.Role)
-	status := strings.TrimSpace(ag.Status)
-	if workspaceID == "" {
-		return fmt.Errorf("postgrest: agent workspace_id is required: %w", errInvalidValue)
-	}
-	if agentID == "" {
-		return fmt.Errorf("postgrest: agent agent_id is required: %w", errInvalidValue)
-	}
-	if role != "main" && role != "subagent" {
-		return fmt.Errorf("postgrest: agent role %q is not main/subagent: %w", role, errInvalidValue)
-	}
-	switch status {
-	case AgentStatusOnline, AgentStatusStale, AgentStatusAttentionNeeded, AgentStatusOffline:
-	default:
-		return fmt.Errorf("postgrest: agent status %q is not a known liveness state: %w", status, errInvalidValue)
-	}
-	row := map[string]any{
-		"workspace_id": workspaceID,
-		"agent_id":     agentID,
-		"role":         role,
-		"status":       status,
-	}
-	if session := strings.TrimSpace(ag.SessionID); session != "" {
-		row["session_id"] = session
-	}
-	if !ag.LastHeartbeatAt.IsZero() {
-		row["last_heartbeat_at"] = ag.LastHeartbeatAt.UTC().Format(time.RFC3339)
+	row, err := agentUpsertRow(ag)
+	if err != nil {
+		return err
 	}
 	body, err := json.Marshal(row)
 	if err != nil {
@@ -283,6 +260,14 @@ func (c *Client) UpsertAgent(ctx context.Context, ag AgentUpsert) error {
 }
 
 func (c *Client) do(ctx context.Context, method, table, query string, body []byte, prefer string) error {
+	_, err := c.doReturning(ctx, method, table, query, body, prefer)
+	return err
+}
+
+// doReturning is do plus the success response body (bounded read), for
+// reads and return=representation writes. Retry and redaction
+// semantics are identical to do.
+func (c *Client) doReturning(ctx context.Context, method, table, query string, body []byte, prefer string) ([]byte, error) {
 	var lastErr error
 	for attempt := range c.retry.maxAttempts {
 		if attempt > 0 {
@@ -290,32 +275,35 @@ func (c *Client) do(ctx context.Context, method, table, query string, body []byt
 			c.logger.Warn("postgrest retrying transient failure",
 				"table", table, "attempt", attempt, "retry_delay", delay.String())
 			if err := c.retry.sleep(ctx, delay); err != nil {
-				return fmt.Errorf("postgrest: retry sleep for %s: %w", table, err)
+				return nil, fmt.Errorf("postgrest: retry sleep for %s: %w", table, err)
 			}
 		}
-		status, _, retryable, err := c.attemptOnce(ctx, method, table, query, body, prefer)
+		status, respBody, retryable, err := c.attemptOnce(ctx, method, table, query, body, prefer)
 		if err == nil {
 			c.logger.Info("postgrest write ok", "table", table, "status", status)
-			return nil
+			return respBody, nil
 		}
 		lastErr = err
 		if !retryable {
-			return err
+			return nil, err
 		}
 		c.logger.Warn("postgrest transient failure",
 			"table", table, "attempt", attempt+1, "error", err.Error())
 	}
 	if lastErr != nil {
-		return fmt.Errorf("postgrest: %s write failed after %d attempts: %w", table, c.retry.maxAttempts, lastErr)
+		return nil, fmt.Errorf("postgrest: %s write failed after %d attempts: %w", table, c.retry.maxAttempts, lastErr)
 	}
-	return fmt.Errorf("postgrest: %s write failed: %w", table, ErrTransport)
+	return nil, fmt.Errorf("postgrest: %s write failed: %w", table, ErrTransport)
 }
 
-func (c *Client) attemptOnce(ctx context.Context, method, table, query string, body []byte, prefer string) (int, string, bool, error) {
+// maxResponseBody bounds any success body read from PostgREST.
+const maxResponseBody = 4 << 20
+
+func (c *Client) attemptOnce(ctx context.Context, method, table, query string, body []byte, prefer string) (int, []byte, bool, error) {
 	url := c.baseURL + "/rest/v1/" + table + "?" + query
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
-		return 0, "", false, fmt.Errorf("postgrest: build request for %s: %w", table, ErrInvalidConfig)
+		return 0, nil, false, fmt.Errorf("postgrest: build request for %s: %w", table, ErrInvalidConfig)
 	}
 	req.Header.Set("apikey", c.apiKey)
 	req.Header.Set("Authorization", "Bearer "+c.bearer())
@@ -326,21 +314,20 @@ func (c *Client) attemptOnce(ctx context.Context, method, table, query string, b
 	if err != nil {
 		// Transport errors carry the URL (which holds no credential);
 		// still redact through the configured secrets before wrapping.
-		return 0, "", true, fmt.Errorf("postgrest: %s: %s: %w", table, c.redact(err.Error()), ErrTransport)
+		return 0, nil, true, fmt.Errorf("postgrest: %s: %s: %w", table, c.redact(err.Error()), ErrTransport)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	snippet := ""
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		snippet = c.redact(strings.TrimSpace(string(raw)))
-	} else {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return resp.StatusCode, "", false, nil
+		respBody, rerr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+		if rerr != nil {
+			return resp.StatusCode, nil, true, fmt.Errorf("postgrest: %s: %s: %w", table, c.redact(rerr.Error()), ErrTransport)
+		}
+		return resp.StatusCode, respBody, false, nil
 	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	snippet := c.redact(strings.TrimSpace(string(raw)))
 	retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-	return resp.StatusCode, snippet, retryable, &HTTPError{StatusCode: resp.StatusCode, Body: snippet}
+	return resp.StatusCode, nil, retryable, &HTTPError{StatusCode: resp.StatusCode, Body: snippet}
 }
 
 // BackoffDelay returns an equal-jitter exponential delay: half the

@@ -28,6 +28,7 @@ import (
 	"togethercode/daemon/internal/instance"
 	"togethercode/daemon/internal/logging"
 	"togethercode/daemon/internal/postgrest"
+	"togethercode/daemon/internal/proxy"
 	"togethercode/daemon/internal/realtime"
 	"togethercode/daemon/internal/tokenfile"
 	"togethercode/daemon/internal/transport"
@@ -126,6 +127,18 @@ func run() int {
 		logger.Error("postgrest client init failed", "error", err)
 		return 1
 	}
+	// Domain proxy operations (agent/task/inbox) for the extension,
+	// backed by the same PostgREST client and bound to this
+	// daemon's single workspace.
+	proxyService, err := proxy.New(proxy.Config{
+		Store:       pgClient,
+		WorkspaceID: workspaceID,
+		Logger:      logger,
+	})
+	if err != nil {
+		logger.Error("proxy service init failed", "error", err)
+		return 1
+	}
 	// The workspace registry display name defaults to the workspace
 	// folder name; routing always keys on the stable workspace_id.
 	heartbeatScheduler, err := heartbeat.New(heartbeat.Config{
@@ -207,6 +220,7 @@ func run() int {
 		PollTimeout:   cfg.LongPollTimeout,
 		Health:        health.Handler(state),
 		AckPersister:  pgClient,
+		Proxy:         proxyService,
 		DiscoveryPath: filepath.Join(cfg.StateDir(), "endpoint.json"),
 		TokenPath:     cfg.TokenPath,
 		WorkspaceID:   workspaceID,

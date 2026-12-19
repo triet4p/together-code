@@ -221,6 +221,112 @@ transitions — a persistence failure answers `502` with queue state
 untouched so the client can retry. Other deliveries have no inbox row
 to update and their ack stays queue-local.
 
+## Domain proxy operations (extension contract)
+
+`internal/proxy` is the non-blocking domain surface the extension
+calls. The entry point wires one service bound to this daemon's
+single `workspace_id` (backed by the PostgREST client above) into
+the loopback transport; every route below sits behind the same
+daemon-token auth as the transport endpoints (`401` when missing
+or wrong, generic body, and no upstream call is made). When no
+proxy service is configured the routes are absent (`404`).
+
+All bodies are JSON. Unknown fields and oversized bodies are
+rejected (`400`). An optional `workspace_id` in a mutation body
+must match the daemon's workspace, otherwise `400`. Errors:
+`400` validation, `404` unknown row, `409` invalid state
+transition / dependency conflict / concurrent change, `502`
+upstream PostgREST failure (generic `upstream request failed`
+body; the redacted upstream error is logged only, never echoed).
+Success bodies are the stored rows (PostgREST representations).
+`created_at`/`updated_at` are database-maintained.
+
+### Agent operations
+
+| Endpoint | Body | Response |
+|---|---|---|
+| `POST /agents/register` | `{"session_id": "…", "role": "main"\|"subagent", "agent_id": "…"?}` | agent row, `status: online` |
+| `POST /agents/heartbeat` | `{"agent_id": "…"? , "session_id": "…"?}` (at least one) | agent row, `status: online`, fresh `last_heartbeat_at` |
+| `POST /agents/shutdown` | `{"agent_id": "…"? , "session_id": "…"? , "status": "attention_needed"\|"offline"\|"stale"?}` | agent row with that status |
+
+`agent_id` defaults to `session_id` when omitted. Register also
+registers the session in the local transport registry (a new main
+supersedes the previous one); shutdown unregisters it. Heartbeat
+never creates an identity: unknown agents get `404`. Shutdown
+defaults to `attention_needed`. Agent writes touch only the
+agents row — silence or shutdown is never converted into a task
+state, and in particular never marks work done.
+
+### Task operations
+
+| Endpoint | Body / query | Response |
+|---|---|---|
+| `POST /tasks` | `{"title": "…", "state": "pending"\|"ready"\|"blocked"?, "plan_id"?, "assignee_agent_id"?, evidence refs?, blocked fields (blocked only)}` | `201` task row |
+| `GET /tasks/{id}` | — | task row |
+| `GET /tasks?state=&assignee_agent_id=&plan_id=&limit=` | filters optional, `limit` default 100 max 500 | `{"tasks": […​]}` |
+| `PATCH /tasks/{id}` | any subset of the create fields | task row |
+| `POST /tasks/{id}/dependencies` | `{"depends_on_task_id": 9}` | `201` edge row |
+| `GET /tasks/{id}/dependencies` | — | `{"dependencies": […​]}` |
+
+State machine (enforced daemon-side before any write; the database
+checks are a backstop):
+
+```
+pending     -> ready, blocked
+ready       -> in_progress, pending, blocked
+in_progress -> in_review, ready, blocked
+in_review   -> done, in_progress, blocked
+blocked     -> ready
+done        -> (terminal; task is frozen)
+```
+
+Tasks may be created only in `pending` (default), `ready`, or
+`blocked`. `blocked` requires an explicit non-empty
+`blocked_reason` and `blocked_next_action` supplied in the same
+call that enters (or stays in) blocked; leaving blocked clears
+both fields in the same patch, so re-blocking needs fresh values.
+`done` closes in one `PATCH` (state plus any evidence refs land
+together). Updates are guarded by the state read during
+validation: a concurrent transition answers `409`, never a lost
+update. A patch that changes nothing returns the stored row
+without writing.
+
+Evidence is accepted only as bounded reference strings —
+`evidence_link` (single-line link/path, ≤2048 chars),
+`evidence_ref_id` (single token, ≤256 chars), `evidence_digest`
+(optional `algo:` prefix plus 32/40/64/128 hex chars). Multiline,
+whitespace-bearing, or oversize values are rejected (`400`)
+before any write; body-shaped field names are rejected as unknown
+fields. Only the three reference columns are ever persisted — no
+code, transcript, or file body crosses this boundary. On update,
+an explicit empty evidence/assignee value clears the field.
+
+### Minimal reads
+
+| Endpoint | Response |
+|---|---|
+| `GET /workspace` | this daemon's workspace row |
+| `GET /plans?status=active\|archived&limit=` | `{"plans": […]}` |
+| `GET /plans/{id}` | plan row |
+| `GET /inbox?status=pending\|delivered\|acked&limit=` | `{"inbox": […]}` |
+| `GET /inbox/{id}` | inbox row |
+
+Inbox delivery/ack state remains owned by the delivery path above;
+these are reads only.
+
+### Audit events
+
+Every mutation appends one `events` row (unique `event_id`,
+object payload with the ids and from/to states involved):
+`agent.registered`, `agent.heartbeat`, `agent.shutdown`,
+`task.created`, `task.updated`, `task.transitioned`, and
+`task.dependency_added` for dependency inserts. The mutation
+lands first; if the audit append then fails, the call answers
+`502` and the caller should treat the operation as uncertain and
+re-read before retrying (patches are state-guarded, so a retry
+after a landed transition reads as a no-op/conflict rather than a
+duplicate transition).
+
 ## Heartbeat writes
 
 `internal/postgrest` is a minimal stdlib PostgREST write client
@@ -236,8 +342,10 @@ failed beats at the missed threshold (default 3) mark the agent
 `stale` with a best-effort write; explicit shutdown writes
 `attention_needed`. Silence is never converted into a task state.
 The entry point starts the workspace heartbeat loop. Session-scoped
-agent registration beyond transport session routing is supplied by
-later proxy wiring, not by the entry point.
+agent registration for extension sessions is handled by the domain
+proxy endpoints above (`/agents/register` also registers the local
+transport session); the heartbeat loop itself stays workspace-level
+unless an agent registration is configured.
 
 ## Logs
 

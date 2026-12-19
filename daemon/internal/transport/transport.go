@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"togethercode/daemon/internal/delivery"
+	"togethercode/daemon/internal/proxy"
 )
 
 // DefaultPollTimeout is the long-poll hold applied when Config leaves
@@ -60,6 +61,10 @@ type Config struct {
 	Health http.Handler
 	// AckPersister, when set, is invoked before the queue ack lands.
 	AckPersister AckPersister
+	// Proxy, when set, mounts the domain proxy endpoints (agent and
+	// task operations, workspace/plan/inbox reads) behind the same
+	// token auth. When nil those routes are absent (404).
+	Proxy *proxy.Service
 	// DiscoveryPath, when set, receives the endpoint discovery JSON
 	// once listening; TokenPath and WorkspaceID are recorded in it.
 	DiscoveryPath string
@@ -86,6 +91,7 @@ type Server struct {
 	pollTimeout time.Duration
 	health      http.Handler
 	persister   AckPersister
+	proxySvc    *proxy.Service
 	discovery   string
 	tokenPath   string
 	workspaceID string
@@ -128,6 +134,7 @@ func New(cfg Config) (*Server, error) {
 		pollTimeout: timeout,
 		health:      cfg.Health,
 		persister:   cfg.AckPersister,
+		proxySvc:    cfg.Proxy,
 		discovery:   strings.TrimSpace(cfg.DiscoveryPath),
 		tokenPath:   strings.TrimSpace(cfg.TokenPath),
 		workspaceID: strings.TrimSpace(cfg.WorkspaceID),
@@ -190,6 +197,22 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /sessions/unregister", s.authorize(http.HandlerFunc(s.handleUnregister)))
 	mux.Handle("POST /messages/poll", s.authorize(http.HandlerFunc(s.handlePoll)))
 	mux.Handle("POST /messages/ack", s.authorize(http.HandlerFunc(s.handleAck)))
+	if s.proxySvc != nil {
+		mux.Handle("POST /agents/register", s.authorize(http.HandlerFunc(s.handleProxyRegisterAgent)))
+		mux.Handle("POST /agents/heartbeat", s.authorize(http.HandlerFunc(s.handleProxyHeartbeatAgent)))
+		mux.Handle("POST /agents/shutdown", s.authorize(http.HandlerFunc(s.handleProxyShutdownAgent)))
+		mux.Handle("POST /tasks", s.authorize(http.HandlerFunc(s.handleProxyCreateTask)))
+		mux.Handle("GET /tasks", s.authorize(http.HandlerFunc(s.handleProxyListTasks)))
+		mux.Handle("GET /tasks/{taskID}", s.authorize(http.HandlerFunc(s.handleProxyGetTask)))
+		mux.Handle("PATCH /tasks/{taskID}", s.authorize(http.HandlerFunc(s.handleProxyUpdateTask)))
+		mux.Handle("POST /tasks/{taskID}/dependencies", s.authorize(http.HandlerFunc(s.handleProxyAddDependency)))
+		mux.Handle("GET /tasks/{taskID}/dependencies", s.authorize(http.HandlerFunc(s.handleProxyListDependencies)))
+		mux.Handle("GET /workspace", s.authorize(http.HandlerFunc(s.handleProxyGetWorkspace)))
+		mux.Handle("GET /plans", s.authorize(http.HandlerFunc(s.handleProxyListPlans)))
+		mux.Handle("GET /plans/{planID}", s.authorize(http.HandlerFunc(s.handleProxyGetPlan)))
+		mux.Handle("GET /inbox", s.authorize(http.HandlerFunc(s.handleProxyListInbox)))
+		mux.Handle("GET /inbox/{inboxID}", s.authorize(http.HandlerFunc(s.handleProxyGetInbox)))
+	}
 	health := s.health
 	if health == nil {
 		health = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -277,15 +300,22 @@ func (s *Server) ListenAddr() string {
 
 // HealthComponents reports operational counters only — never session
 // ids, message content, or credentials.
+// ProxyService returns the configured domain proxy service, if any.
+func (s *Server) ProxyService() *proxy.Service { return s.proxySvc }
+
 func (s *Server) HealthComponents() map[string]string {
 	registered, main := s.Sessions().Stats()
 	mainState := "none"
 	if main {
 		mainState = "registered"
 	}
-	return map[string]string{
+	components := map[string]string{
 		"transport": fmt.Sprintf("sessions=%d main=%s poll_timeout=%s", registered, mainState, s.pollTimeout.String()),
 	}
+	if s.proxySvc != nil {
+		components["proxy"] = "enabled"
+	}
+	return components
 }
 
 func (s *Server) writeDiscovery(addr string) error {
