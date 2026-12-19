@@ -12,11 +12,18 @@ emitting a result when the pinned toolchain is unavailable or the lint
 run cannot be trusted; never fabricates a clean bill of health.
 
 golangci-lint rejects named files from more than one directory in a
-single run ("named files must all be in one directory"), so the
-wrapper groups the offered files by directory and runs golangci-lint
-once per directory (sorted, cwd set to that directory, file arguments
-relative to it). Issue paths from each run are remapped back to
-repo-relative POSIX paths before merging. A directory run exiting 0
+single run ("named files must all be in one directory"), and, worse,
+a named-file run typechecks only the named files: an offered file
+that references same-package helpers from unoffered sibling files
+fails with "undefined" errors even though the package is complete in
+the lint tree. So the wrapper groups offered files by directory and
+runs golangci-lint once per directory (sorted, cwd set to that
+directory in the lint tree the host provided via ``repo``) with the
+package pattern ``.`` — the whole package typechecks, siblings
+included. Issue paths from each run are remapped back to
+repo-relative POSIX paths, and only issues in offered files are
+emitted; findings in unoffered siblings are filtered out, never
+reported. A directory run exiting 0
 or 1 with parseable JSON contributes its issues; any other exit code
 is a hard failure for the whole wrapper, even when stdout happens to
 be parseable JSON with no issues (a typecheck failure exits 7 with an
@@ -44,12 +51,30 @@ def fail(code, message):
     sys.exit(code)
 
 
-def golangci_version(exe):
+def scrub_paths(text, *bases):
+    """Replace absolute lint-tree paths in diagnostic text with ``.``.
+
+    golangci-lint error text embeds absolute file paths (the host's
+    temporary bundle tree under a protected check). Those paths must
+    never reach wrapper stderr or finding messages: scrubbing each
+    known base (longest first, either slash direction) leaves
+    repo-relative text such as ``./daemon/internal/transport/transport.go``.
+    """
+    out = str(text or "")
+    unique = sorted({b for b in bases if b}, key=len, reverse=True)
+    for base in unique:
+        for variant in {base, base.replace("\\", "/"), base.replace("/", "\\")}:
+            out = out.replace(variant, ".")
+    return out
+
+
+def golangci_version(exe, root=""):
     proc = subprocess.run(
         [exe, "version"], capture_output=True, text=True, timeout=60
     )
     if proc.returncode != 0:
-        fail(3, f"golangci-lint version failed: {proc.stderr.strip()[:200]}")
+        detail = scrub_paths(proc.stderr.strip()[:200], root)
+        fail(3, f"golangci-lint version failed: {detail}")
     match = re.search(r"\d+\.\d+\.\d+", proc.stdout)
     return match.group(0) if match else ""
 
@@ -127,7 +152,7 @@ def main():
     exe = shutil.which("golangci-lint")
     if exe is None:
         fail(3, "golangci-lint not found on PATH; install the pinned version")
-    version = golangci_version(exe)
+    version = golangci_version(exe, root)
     if version != PINNED_GOLANGCI_LINT:
         fail(
             3,
@@ -150,14 +175,20 @@ def main():
         )
         env["GOPROXY"] = "off"
         seen = set()
-        for directory, group in group_by_directory(covered):
+        for directory, _group in group_by_directory(covered):
             if directory == ".":
-                prefix = ""
                 cwd_dir = root
             else:
-                prefix = directory + "/"
                 cwd_dir = os.path.join(root, *directory.split("/"))
-            args = [path[len(prefix):] for path in group]
+            if not os.path.isdir(cwd_dir):
+                fail(4, f"offered directory {directory} is not present "
+                        "in the lint tree")
+            # Package pattern, not the offered filenames: a named-file
+            # run typechecks only the listed files, so same-package
+            # symbols defined in unoffered siblings read as undefined.
+            # "." typechecks the complete package in this directory;
+            # findings below are filtered back to the offered set.
+            args = ["."]
             proc = subprocess.run(
                 [exe, "run", "--config", config, "--out-format", "json",
                  "--timeout", "2m", *args],
@@ -165,9 +196,11 @@ def main():
                 timeout=300,
             )
             if proc.returncode not in (0, 1):
+                detail = scrub_paths(
+                    (proc.stderr or proc.stdout).strip(), cwd_dir, root
+                )[:300]
                 fail(4, f"golangci-lint exited {proc.returncode} for "
-                        f"directory {directory}: "
-                        f"{(proc.stderr or proc.stdout).strip()[:300]}")
+                        f"directory {directory}: {detail}")
             try:
                 report = json.loads(proc.stdout)
             except json.JSONDecodeError as exc:
@@ -185,10 +218,13 @@ def main():
                     covered_set,
                 )
                 if path not in covered_set:
-                    fail(4, f"govet finding outside offered files: {path}")
+                    # Finding in an unoffered sibling (the package run
+                    # typechecks whole packages). Covered-set semantics:
+                    # only offered files are ever emitted.
+                    continue
                 line = int(pos.get("Line") or 1)
                 column = int(pos.get("Column") or 1)
-                message = issue.get("Text", "")
+                message = scrub_paths(issue.get("Text", ""), cwd_dir, root)
                 key = (path, line, column, message)
                 if key in seen:
                     continue
