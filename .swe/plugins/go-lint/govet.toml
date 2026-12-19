@@ -1,0 +1,22 @@
+version = 1
+id = "govet"
+kind = "hard"
+claim = "Go sources lint clean under govet via pinned golangci-lint and the committed .golangci.yml"
+trigger = ["**/*.go"]
+applies = [["**/*.go"]]
+verifier = "golangci-lint"
+predicate = "govet reports no findings"
+precedence = "project"
+verdict = "code"
+bypass = []
+evidence = []
+status = "active"
+owner = "together-code maintainers"
+
+[binding]
+required = true
+severity = "error"
+
+[fixtures]
+green = "fixtures/govet/green"
+red = "fixtures/govet/red"

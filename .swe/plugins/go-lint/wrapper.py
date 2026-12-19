@@ -1,0 +1,188 @@
+"""aw-swe plugin wrapper: run pinned golangci-lint (govet) over offered files.
+
+Host contract: the host writes one JSON context object to stdin with
+``repo`` (the tree to lint, also the process cwd under ``plugin test``)
+and ``files`` (the offered file set, mapping path -> metadata). The
+wrapper lints the offered files that match the declared patterns
+(``**/*.go``), reports exactly that intersection as ``covered``, and
+emits one JSON result on stdout: [findings, completed_runs]. Findings
+are normalized (repo-relative POSIX paths, sorted, deduped) and carry
+only the declared rule id local/go-lint/govet. Exits nonzero without
+emitting a result when the pinned toolchain is unavailable or the lint
+run cannot be trusted; never fabricates a clean bill of health.
+"""
+
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PINNED_GOLANGCI_LINT = "1.64.8"
+RULE_ID = "local/go-lint/govet"
+LINTER = "govet"
+DECLARED_APPLIES = ["**/*.go"]
+
+
+def fail(code, message):
+    print(f"wrapper: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def golangci_version(exe):
+    proc = subprocess.run(
+        [exe, "version"], capture_output=True, text=True, timeout=60
+    )
+    if proc.returncode != 0:
+        fail(3, f"golangci-lint version failed: {proc.stderr.strip()[:200]}")
+    match = re.search(r"\d+\.\d+\.\d+", proc.stdout)
+    return match.group(0) if match else ""
+
+
+def normalize_path(path):
+    path = str(path).replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def rel_posix(path, root):
+    if os.path.isabs(path):
+        return normalize_path(os.path.relpath(path, root))
+    return normalize_path(path)
+
+
+def matches_declared(path):
+    for pattern in DECLARED_APPLIES:
+        if fnmatch.fnmatchcase(path, pattern):
+            return True
+        # "**/*.go" also covers files at the tree root.
+        if pattern.startswith("**/") and fnmatch.fnmatchcase(path, pattern[3:]):
+            return True
+    return False
+
+
+def read_context():
+    raw = sys.stdin.buffer.read()
+    if not raw.strip():
+        fail(4, "no context JSON on stdin; host must send repo and files")
+    try:
+        context = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        fail(4, f"stdin context is not JSON: {exc}")
+    if not isinstance(context, dict) or "files" not in context:
+        fail(4, "stdin context missing offered files")
+    return context
+
+
+def offered_files(context):
+    files = context.get("files") or {}
+    if isinstance(files, dict):
+        paths = files.keys()
+    elif isinstance(files, list):
+        paths = [p.get("path") if isinstance(p, dict) else p for p in files]
+    else:
+        fail(4, "stdin context files must be an object or list")
+    offered = sorted({normalize_path(p) for p in paths if p})
+    return [p for p in offered if matches_declared(p)]
+
+
+def main():
+    context = read_context()
+    root = os.path.abspath(context.get("repo") or os.getcwd())
+
+    exe = shutil.which("golangci-lint")
+    if exe is None:
+        fail(3, "golangci-lint not found on PATH; install the pinned version")
+    version = golangci_version(exe)
+    if version != PINNED_GOLANGCI_LINT:
+        fail(
+            3,
+            f"golangci-lint version {version or 'unknown'} != pinned "
+            f"{PINNED_GOLANGCI_LINT}; refusing to lint unpinned",
+        )
+
+    covered = offered_files(context)
+    findings = []
+    if covered:
+        config = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "golangci.yml"
+        )
+        env = dict(os.environ)
+        env["GOLANGCI_LINT_CACHE"] = tempfile.mkdtemp(
+            prefix="golangci-lint-cache-"
+        )
+        env["GOPROXY"] = "off"
+        proc = subprocess.run(
+            [exe, "run", "--config", config, "--out-format", "json",
+             "--timeout", "2m", *covered],
+            cwd=root, env=env, capture_output=True, text=True, timeout=300,
+        )
+        if proc.returncode not in (0, 1):
+            fail(4, f"golangci-lint exited {proc.returncode}: "
+                    f"{(proc.stderr or proc.stdout).strip()[:300]}")
+        try:
+            report = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            fail(4, f"golangci-lint output is not JSON: {exc}")
+
+        seen = set()
+        for issue in report.get("Issues") or []:
+            linter = issue.get("FromLinter", "")
+            if linter != LINTER:
+                fail(4, f"unexpected linter {linter!r} in output; "
+                        "config enables govet only")
+            pos = issue.get("Pos") or {}
+            path = rel_posix(str(pos.get("Filename", "")), root)
+            if path not in covered:
+                fail(4, f"govet finding outside offered files: {path}")
+            line = int(pos.get("Line") or 1)
+            column = int(pos.get("Column") or 1)
+            message = issue.get("Text", "")
+            key = (path, line, column, message)
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append({
+                "rule": RULE_ID,
+                "severity": "error",
+                "message": message,
+                "locations": [{
+                    "role": "primary",
+                    "path": path,
+                    "span": [line, line],
+                }],
+                "evidence": {
+                    "observed": message,
+                    "expected": "no govet findings",
+                },
+                "remediation": {
+                    "action": (
+                        f"Fix the govet finding using the committed "
+                        f".golangci.yml (pinned golangci-lint "
+                        f"{PINNED_GOLANGCI_LINT})."
+                    ),
+                    "verify": (
+                        "Re-run aw-swe plugin test for the go-lint plugin; "
+                        "expect no findings on the green fixture."
+                    ),
+                },
+                "_sort": (path, line, column, message),
+            })
+        findings.sort(key=lambda f: f["_sort"])
+        for finding in findings:
+            del finding["_sort"]
+
+    runs = [{
+        "rule": RULE_ID,
+        "status": "completed",
+        "covered": covered,
+    }]
+    sys.stdout.write(json.dumps([findings, runs], sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    main()

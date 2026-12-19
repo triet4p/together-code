@@ -1,0 +1,22 @@
+# Committed lint configuration for the Go lint plugin.
+# The plugin wrapper (.swe/plugins/go-lint/wrapper.py) runs a pinned
+# golangci-lint with an identical copy of this file (golangci.yml in the
+# plugin directory). Keep the two copies byte-identical.
+run:
+  timeout: 2m
+  tests: false
+
+linters:
+  disable-all: true
+  enable:
+    - govet
+
+issues:
+  exclude-use-default: false
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+output:
+  formats:
+    - format: json
+      path: stdout

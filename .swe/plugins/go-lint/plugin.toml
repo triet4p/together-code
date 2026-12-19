@@ -1,0 +1,7 @@
+name = "go-lint"
+version = "0.1.0"
+protocol = 1
+command = ["python3", "wrapper.py"]
+rules = ["govet.toml"]
+applies = ["**/*.go"]
+timeout_ms = 240000
