@@ -212,6 +212,9 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /plans/{planID}", s.authorize(http.HandlerFunc(s.handleProxyGetPlan)))
 		mux.Handle("GET /inbox", s.authorize(http.HandlerFunc(s.handleProxyListInbox)))
 		mux.Handle("GET /inbox/{inboxID}", s.authorize(http.HandlerFunc(s.handleProxyGetInbox)))
+		mux.Handle("POST /questions", s.authorize(http.HandlerFunc(s.handleProxyCreateQuestion)))
+		mux.Handle("GET /questions/{questionID}", s.authorize(http.HandlerFunc(s.handleProxyGetQuestion)))
+		mux.Handle("POST /questions/{questionID}/wait", s.authorize(http.HandlerFunc(s.handleProxyWaitQuestion)))
 	}
 	health := s.health
 	if health == nil {

@@ -254,9 +254,34 @@ func run() int {
 		realtimeDone <- realtimeClient.Run(ctx)
 	}()
 
+	// Fan realtime changes out to both consumers: the delivery
+	// queue (external messages) and the proxy service's question
+	// waiters (blocking ask wake-ups). The fan-out never blocks
+	// the subscriber: question notification is non-blocking and
+	// the queue channel is buffered.
+	queueEvents := make(chan realtime.ChangeEvent, realtime.DefaultDispatchBuffer)
+	fanoutDone := make(chan struct{})
+	go func() {
+		defer close(queueEvents)
+		defer close(fanoutDone)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-realtimeClient.Events():
+				proxyService.NotifyQuestionChange(ev)
+				select {
+				case queueEvents <- ev:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+
 	consumeDone := make(chan error, 1)
 	go func() {
-		consumeDone <- deliveryQueue.Consume(ctx, realtimeClient.Events(), realtimeClient.ReconcileRequired(), nil, logger)
+		consumeDone <- deliveryQueue.Consume(ctx, queueEvents, realtimeClient.ReconcileRequired(), nil, logger)
 	}()
 
 	select {
@@ -272,6 +297,7 @@ func run() int {
 			logger.Error("delivery consume ended with error", "error", consumeErr)
 		}
 		<-realtimeDone
+		<-fanoutDone
 	case serveErr := <-serverErr:
 		if serveErr != nil {
 			logger.Error("http server failed", "error", serveErr)

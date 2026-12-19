@@ -301,6 +301,54 @@ fields. Only the three reference columns are ever persisted — no
 code, transcript, or file body crosses this boundary. On update,
 an explicit empty evidence/assignee value clears the field.
 
+### Question operations (blocking ask)
+
+| Endpoint | Body | Response |
+|---|---|---|
+| `POST /questions` | `{"prompt": "…", "asking_agent_id": "…"? , "session_id": "…"? , "timeout_ms": 60000?}` | `201` question row, `status: pending`, no answer |
+| `GET /questions/{id}` | — | question row as stored |
+| `POST /questions/{id}/wait` | `{"timeout_ms": 5000?}` (optional body) | held response, see below |
+
+Create validates before any write: `prompt` is required (≤4000
+runes, may span lines); `timeout_ms`, when positive, is stored as
+the row's `timeout_at` deadline (`now + timeout_ms`). The row is
+inserted pending with no answer; answering is a database write by
+the answering side (owner/phone), never a daemon endpoint.
+
+`POST /questions/{id}/wait` is a held request: the daemon holds
+the HTTP request inside its own process (the extension-side
+caller makes one request and the model waits at zero tokens) until
+exactly one of:
+
+- the question is answered — `200 {"question_id": N, "status":
+  "answered", "answer": "…", "question": {…row…}}`. Resolution
+  requires a fresh database read showing `status: answered` with a
+  non-empty answer; a Realtime change event only wakes the waiter,
+  it is never the answer source, so a stale or fabricated answer
+  cannot be reported. A question already answered when the wait
+  starts returns immediately. The waiter registers before its
+  first read, so an answer landing between read and wait is caught
+  by the read or by the wake-up, never missed between them.
+- the wait deadline elapses — `200 {"question_id": N, "status":
+  "timed_out", "question": {…row…}}` with **no `answer` key
+  anywhere** in the response. The deadline is the request's own
+  `timeout_ms` when supplied, otherwise the stored `timeout_at`;
+  with neither, the wait holds until answer/abort/shutdown. This
+  question timeout is domain-level and deliberately distinct from
+  the ~25s transport long-poll hold, which only bounds
+  `POST /messages/poll`.
+- the client disconnects/aborts — nothing is written; the wait is
+  cancelled and all resources released.
+- the daemon shuts down — `200 {"question_id": N, "status":
+  "pending"}` (no row read during shutdown).
+
+In every non-answer case the question row is left untouched on
+the database — never deleted or modified by the wait. Concurrent
+waiters on one question all resolve on the answer (broadcast):
+an answer is read-only observation, so each waiter re-reads the
+same stored row. Errors: `400` validation (including negative
+`timeout_ms`), `404` unknown question, `502` upstream failure.
+
 ### Minimal reads
 
 | Endpoint | Response |
@@ -320,7 +368,8 @@ Every mutation appends one `events` row (unique `event_id`,
 object payload with the ids and from/to states involved):
 `agent.registered`, `agent.heartbeat`, `agent.shutdown`,
 `task.created`, `task.updated`, `task.transitioned`, and
-`task.dependency_added` for dependency inserts. The mutation
+`task.dependency_added` for dependency inserts, and
+`question.created` for question creates. The mutation
 lands first; if the audit append then fails, the call answers
 `502` and the caller should treat the operation as uncertain and
 re-read before retrying (patches are state-guarded, so a retry

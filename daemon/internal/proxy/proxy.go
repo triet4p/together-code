@@ -1,7 +1,8 @@
 // Package proxy implements the daemon-side domain operations the
 // extension proxies to the database: agent registry/liveness, task
-// lifecycle, dependency edges, and the minimal workspace/plan/inbox
-// reads. The configured PostgREST credential is used only inside
+// lifecycle, dependency edges, question create/read and the blocking
+// question wait, and the minimal workspace/plan/inbox reads. The
+// configured PostgREST credential is used only inside
 // the store client; this package never receives or logs credential
 // values, and every store failure is returned wrapped so callers
 // can surface a redacted upstream error.
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"togethercode/daemon/internal/clock"
 	"togethercode/daemon/internal/postgrest"
 )
 
@@ -35,6 +37,7 @@ const (
 	EventTaskUpdated      = "task.updated"
 	EventTaskTransitioned = "task.transitioned"
 	EventDependencyAdded  = "task.dependency_added"
+	EventQuestionCreated  = "question.created"
 )
 
 // Store is the PostgREST surface the service needs. The postgrest
@@ -53,6 +56,8 @@ type Store interface {
 	GetPlan(ctx context.Context, workspaceID string, id int64) (postgrest.PlanRow, error)
 	ListInbox(ctx context.Context, workspaceID string, f postgrest.InboxFilter) ([]postgrest.InboxRow, error)
 	GetInbox(ctx context.Context, workspaceID string, id int64) (postgrest.InboxRow, error)
+	InsertQuestion(ctx context.Context, in postgrest.QuestionInsert) (postgrest.QuestionRow, error)
+	GetQuestion(ctx context.Context, workspaceID string, id int64) (postgrest.QuestionRow, error)
 	AppendEvent(ctx context.Context, workspaceID, eventID, kind string, payload map[string]any) error
 }
 
@@ -63,7 +68,14 @@ type Config struct {
 	Store       Store
 	WorkspaceID string
 	// Now supplies timestamps for liveness writes; default time.Now.
+	// When Clock is set, Clock supplies the current time instead and
+	// Now is ignored.
 	Now func() time.Time
+	// Clock supplies the current time and wait timers. The blocking
+	// question wait arms its deadline on this clock, so tests inject
+	// a fake clock and advance it instead of sleeping. Nil uses the
+	// wall clock (with Now as the time source when set).
+	Clock clock.Clock
 	// NewEventID mints audit event ids; default random hex ids.
 	NewEventID func() string
 	Logger     *slog.Logger
@@ -74,6 +86,8 @@ type Service struct {
 	store      Store
 	ws         string
 	now        func() time.Time
+	clk        clock.Clock
+	waiters    *questionWaiters
 	newEventID func() string
 	logger     *slog.Logger
 }
@@ -87,7 +101,18 @@ func New(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("proxy: workspace_id is invalid: %w", ErrInvalidConfig)
 	}
+	clk := cfg.Clock
+	if clk == nil {
+		if cfg.Now != nil {
+			clk = nowClock{now: cfg.Now}
+		} else {
+			clk = clock.Real{}
+		}
+	}
 	now := cfg.Now
+	if clk != nil && cfg.Clock != nil {
+		now = clk.Now
+	}
 	if now == nil {
 		now = time.Now
 	}
@@ -99,11 +124,22 @@ func New(cfg Config) (*Service, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Service{store: cfg.Store, ws: ws, now: now, newEventID: newID, logger: logger}, nil
+	return &Service{
+		store: cfg.Store, ws: ws, now: now, clk: clk,
+		waiters: newQuestionWaiters(), newEventID: newID, logger: logger,
+	}, nil
 }
 
 // WorkspaceID returns the bound workspace.
 func (s *Service) WorkspaceID() string { return s.ws }
+
+// nowClock adapts a plain time function to clock.Clock with real
+// timers, so callers that inject Now keep working unchanged.
+type nowClock struct{ now func() time.Time }
+
+func (c nowClock) Now() time.Time { return c.now() }
+
+func (c nowClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 func randomEventID() string {
 	var b [16]byte

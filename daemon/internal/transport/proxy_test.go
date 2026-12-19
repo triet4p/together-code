@@ -132,6 +132,9 @@ func TestProxyAuthEnforcedOnAllNewEndpoints(t *testing.T) {
 		{http.MethodGet, "/plans/3", nil},
 		{http.MethodGet, "/inbox", nil},
 		{http.MethodGet, "/inbox/4", nil},
+		{http.MethodPost, "/questions", map[string]string{"prompt": "q?"}},
+		{http.MethodGet, "/questions/7", nil},
+		{http.MethodPost, "/questions/7/wait", map[string]any{}},
 	}
 	for _, route := range routes {
 		for _, token := range []string{"", wrongToken} {

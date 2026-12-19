@@ -96,6 +96,23 @@ type InboxRow struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
+// QuestionRow is one questions row as stored. Answer is present only
+// on an answered row; the schema check requires answer and
+// answered_at whenever status is answered.
+type QuestionRow struct {
+	ID            int64      `json:"id"`
+	WorkspaceID   string     `json:"workspace_id"`
+	AskingAgentID *string    `json:"asking_agent_id"`
+	SessionID     *string    `json:"session_id"`
+	Prompt        string     `json:"prompt"`
+	Status        string     `json:"status"`
+	Answer        *string    `json:"answer"`
+	TimeoutAt     *time.Time `json:"timeout_at"`
+	AnsweredAt    *time.Time `json:"answered_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
 // TaskInsert is a tasks insert. Nil pointer fields are omitted from
 // the body; created_at/updated_at are database-maintained.
 type TaskInsert struct {
@@ -129,6 +146,17 @@ type PlanFilter struct {
 type InboxFilter struct {
 	Status string
 	Limit  int
+}
+
+// QuestionInsert is a questions insert. Nil pointer fields are
+// omitted from the body; the row is created pending with no answer,
+// and created_at/updated_at are database-maintained.
+type QuestionInsert struct {
+	WorkspaceID   string
+	AskingAgentID *string
+	SessionID     *string
+	Prompt        string
+	TimeoutAt     *time.Time
 }
 
 var (
@@ -373,6 +401,56 @@ func (c *Client) GetInbox(ctx context.Context, workspaceID string, id int64) (In
 	}
 	if len(rows) == 0 {
 		return InboxRow{}, fmt.Errorf("postgrest: inbox %d: %w", id, ErrNotFound)
+	}
+	return rows[0], nil
+}
+
+// InsertQuestion creates one question row and returns the stored row.
+func (c *Client) InsertQuestion(ctx context.Context, in QuestionInsert) (QuestionRow, error) {
+	ws := strings.TrimSpace(in.WorkspaceID)
+	prompt := strings.TrimSpace(in.Prompt)
+	if ws == "" {
+		return QuestionRow{}, fmt.Errorf("postgrest: question workspace_id is required: %w", errInvalidValue)
+	}
+	if prompt == "" {
+		return QuestionRow{}, fmt.Errorf("postgrest: question prompt is required: %w", errInvalidValue)
+	}
+	row := map[string]any{
+		"workspace_id": ws,
+		"prompt":       prompt,
+	}
+	setStr := func(key string, p *string) {
+		if p != nil {
+			row[key] = *p
+		}
+	}
+	setStr("asking_agent_id", in.AskingAgentID)
+	setStr("session_id", in.SessionID)
+	if in.TimeoutAt != nil {
+		row["timeout_at"] = in.TimeoutAt.UTC().Format(time.RFC3339)
+	}
+	body, err := json.Marshal(row)
+	if err != nil {
+		return QuestionRow{}, fmt.Errorf("postgrest: marshal question insert: %w", err)
+	}
+	respBody, err := c.doReturning(ctx, http.MethodPost, "questions", "", body, "return=representation")
+	if err != nil {
+		return QuestionRow{}, err
+	}
+	return singleRow[QuestionRow](respBody, "questions")
+}
+
+// GetQuestion reads one question by (workspace_id, id).
+func (c *Client) GetQuestion(ctx context.Context, workspaceID string, id int64) (QuestionRow, error) {
+	q := workspaceQuery(workspaceID)
+	q.Set("id", "eq."+strconv.FormatInt(id, 10))
+	q.Set("limit", "1")
+	rows, err := listRows[QuestionRow](c, ctx, "questions", q)
+	if err != nil {
+		return QuestionRow{}, err
+	}
+	if len(rows) == 0 {
+		return QuestionRow{}, fmt.Errorf("postgrest: question %d: %w", id, ErrNotFound)
 	}
 	return rows[0], nil
 }
