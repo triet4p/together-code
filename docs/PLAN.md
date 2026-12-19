@@ -80,8 +80,8 @@ Detailed sprint plan links are added here as each `docs/sprint-plans/sprint-<N>.
 ## Current Status
 
 - **Phase:** Sprint 1 closed (M0 exit met with T6/T7 amendments). No product source code or CI yet; Sprint 2 (M1) not yet planned.
-- **Active sprint:** [Sprint 1](sprint-plans/sprint-1.md) (M0) — closed. T1 `711cf719`, T2 `543d80da`, T3 `827e0a23` pushed. T4 proven (spawn/adopt/race/survival/long-poll). T5 proven (main/subagent discrimination + idle wake). T6 Realtime AMENDED (mechanic proven live; setup via session pooler). T7 scoped token AMENDED (grant-layer denial live; positive JWT enforcement pending M1 signing path). T8 PASS (review R1); checkpoint lands with the close-out commit.
-- **Next step:** operator checkpoint for Sprint 1 durable docs, then write the Sprint 2 plan (M1). M1 entry condition: choose the scoped-token signing path and rerun T7 case (d) before claiming cross-workspace isolation.
+- **Active sprint:** [Sprint 1](sprint-plans/sprint-1.md) (M0) — closed. T1 `711cf719`, T2 `543d80da`, T3 `827e0a23` pushed. T4 proven (spawn/adopt/race/survival/long-poll). T5 proven (main/subagent discrimination + idle wake). T6 Realtime AMENDED (mechanic proven live; setup via session pooler). T7 scoped token AMENDED (grant-layer denial live; case-(d) proof waived by owner 2026-12-20). T8 PASS (review R1); checkpoint lands with the close-out commit.
+- **Next step:** operator checkpoint for Sprint 1 durable docs, then write the Sprint 2 plan (M1). (T7 case-(d) proof waived by owner 2026-12-20 — see decisions.)
 - **Completed sprints:** Sprint 1 (M0).
 
 ## Backlog / Future Work
