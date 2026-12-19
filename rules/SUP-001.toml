@@ -1,0 +1,22 @@
+id = "SUP-001"
+version = 1
+kind = "hard"
+claim = "A broad Python lint suppression on a changed line (bare '# noqa', no codes, wildcard codes, or a file-wide directive) is a finding; name specific rule codes instead"
+trigger = ["python"]
+applies = { include = ["**/*.py"], exclude = [] }
+verifier = "check:suppression/bare"
+predicate = "broad suppression comment tokens on changed lines (built-in predicate); the predicate's own completed run over the changed Python files is the SUP-001 legibility evidence, while the companion native Ruff run (F401, RUF100) checks unused imports and stale specific suppressions as SUP-003, never as SUP-001"
+
+binding = { gate = "pre-commit", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "moving a broad suppression onto an unchanged line",
+  "naming rule codes that do not exist or do not match the diagnostic",
+  "suppressing at file level instead of on the affected line",
+]
+fixtures = { red = "fixtures/SUP-001/red", green = "fixtures/SUP-001/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

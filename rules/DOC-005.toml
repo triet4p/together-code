@@ -1,0 +1,23 @@
+id = "DOC-005"
+version = 1
+kind = "hard"
+claim = "Every required field of a JSON Schema export explicitly registered in the base [schema_description] policy must carry a non-empty description in the head artifact at that exact path, including nested fields reached through $defs and references; paths the base does not register and optional fields are not judged, and a required field whose own schema has no non-blank string description is a finding"
+trigger = ["python"]
+applies = { include = ["**/*.json"], exclude = [] }
+verifier = "check:schema/description"
+predicate = "each exact path declared at the base is read as a regular blob from the head, changed or not, and judged as a JSON Schema: at every reached schema node, each name in required must have a same-node properties schema whose description is a string with non-whitespace characters, reported once per field at the head path with the field JSON Pointer; an artifact outside the supported profile, a missing or non-regular blob, or an unloadable base binding or record is incomplete (exit 2), never covered. No exporter, candidate code, or native tool is run, and the presence of a description makes no claim about prose quality, export freshness, or schema validity beyond the traversed profile"
+
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "registering only the exports that already comply and leaving a non-compliant export unregistered",
+  "putting a description on the referencing property or a sibling annotation instead of the required field's own schema",
+  "moving the red export to an unregistered path, or rewriting the registered path at head instead of the base",
+  "dropping a field from required while the exported contract still sends it",
+]
+fixtures = { red = "fixtures/DOC-005/red", green = "fixtures/DOC-005/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

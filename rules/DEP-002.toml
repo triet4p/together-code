@@ -1,0 +1,23 @@
+id = "DEP-002"
+version = 1
+kind = "hard"
+claim = "Every direct edge present at head in a graph declared at the base must be allowed by the base-declared boundary topology: an explicitly denied or unlisted Python import or Cargo path dependency is a finding at its declaration, including an unchanged edge and an edge inside one boundary without an allow pair; graphs not declared at the base are not judged"
+trigger = ["python", "cargo"]
+applies = { include = ["**/*.py", "**/Cargo.toml"], exclude = [] }
+verifier = "check:dependency/edge-policy"
+predicate = "direct edges present at the head in each graph the base declares are judged against the base topology ([edge_policy.python] static import graph under its import_root, [edge_policy.cargo] path-dependency graph of the root workspace members): an explicit deny wins over an allow, an edge with no allow pair is denied including within one boundary, and each denied directed node pair fires once at its earliest declaration by path, line, and column naming the graph, both nodes, their boundaries, and the reason; a graph whose data cannot be read or classified is a failed required run, never a finding or a pass, and a graph the base does not declare is not judged"
+
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "reaching a forbidden target only through a dynamic or runtime import the static Python graph does not claim to resolve",
+  "hiding an edge behind a module outside the declared import root or a manifest outside the declared workspace members",
+  "relaxing the topology in the head policy or rule record instead of the base, where the binding is read",
+  "relying on a transitive or registry dependency to imply a direct workspace edge the declaration graph does not claim",
+]
+fixtures = { red = "fixtures/DEP-002/red", green = "fixtures/DEP-002/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

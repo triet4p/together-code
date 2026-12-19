@@ -1,0 +1,5 @@
+# fixture settings
+mode = "changed"
+owner = "fixture"
+threshold = 1
+note = "read only"

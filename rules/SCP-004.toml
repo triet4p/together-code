@@ -1,0 +1,29 @@
+# Seam narrowing on top of the scope check: this record binds only
+# when the approved scope manifest declares a `uc`. With no `uc`
+# the seam leg does not run at all; with a `uc` but no readable
+# approved seam at the approved scope ref the required seam run is
+# incomplete, never a pass. The seam the check judges comes from
+# the approved snapshot, never from the candidate head or worktree.
+id = "SCP-004"
+version = 1
+kind = "hard"
+claim = "When the approved scope manifest declares a uc, every path changed between the approved base and head (both ends of a rename or copy, deletions included) must lie inside that use case's approved seam: a path matching an exclude glob is not judged by the seam, a path matching a deny glob always blocks, and any other path matching no allow glob blocks"
+trigger = ["git"]
+applies = { include = ["**"], exclude = [] }
+verifier = "check:scope/seam"
+predicate = "the changed-path set shared with the scope check (both ends of a rename or copy, deletions included) is judged against the approved seam for the manifest's uc read at the approved scope ref: exclude removes a path from the seam check only, deny wins over allow, and a path matching no allow glob blocks; one finding per blocked path naming the path and the seam file; no uc means no seam leg, and a uc with an unreadable or missing seam is a failed required run (exit 2), never a pass"
+
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "editing the candidate copy of the seam to widen allow (authority comes from the approved snapshot, never the head or worktree)",
+  "declaring a uc without an approved seam and treating the skipped leg as a pass",
+  "hiding a path behind an exclude glob the approved seam does not declare, or behind a generated-looking name",
+  "renaming a path so only one end of the rename is judged",
+]
+fixtures = { red = "fixtures/SCP-004/red", green = "fixtures/SCP-004/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

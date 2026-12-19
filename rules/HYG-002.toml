@@ -1,0 +1,21 @@
+id = "HYG-002"
+version = 1
+kind = "hard"
+claim = "New or copied content in the declared secret scope must not match a bound high-confidence secret detector of the pinned scanner; every emitted finding is redacted and carries detector, path, and span only"
+trigger = ["git"]
+applies = { include = ["**"], exclude = [] }
+verifier = "native:gitleaks/secret-scan"
+predicate = "regular text head blobs in the base-declared secret scope are scanned once by the Gitleaks version pinned at the base (tools/gitleaks.lock) over a private scratch with neutral names and a host-built config enabling only the base-declared bound detectors; a match fires only when its span covers new lines or whole new content, matches on unchanged lines do not fire, candidate ignore or allow directives are not honored, and a missing, mismatched, failed, or partially reported scan is incomplete rather than clean"
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "committing a secret form no bound detector recognizes",
+  "hiding a secret in a binary or archive blob outside the declared text scope",
+  "adding a scanner ignore file or inline allow directive in the head, which the host-built scan never reads",
+]
+fixtures = { red = "fixtures/HYG-002/red", green = "fixtures/HYG-002/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

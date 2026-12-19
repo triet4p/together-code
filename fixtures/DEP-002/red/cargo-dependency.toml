@@ -1,0 +1,1 @@
+swe-adapter = { path = "../swe-adapter" }

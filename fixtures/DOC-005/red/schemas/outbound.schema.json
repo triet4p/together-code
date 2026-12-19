@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "Payload": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "Payload",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "request_id": {
+      "description": "Unique identifier assigned to the outbound request.",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "payload": {
+      "$ref": "#/$defs/Payload",
+      "description": "Payload carried by the outbound request."
+    }
+  },
+  "required": [
+    "request_id",
+    "payload"
+  ],
+  "title": "Outbound",
+  "type": "object"
+}

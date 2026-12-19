@@ -1,0 +1,3 @@
+# fixture settings
+home_dir = "/home/alice/work/settings.toml"
+win_dir = 'C:\Users\alice\work\settings.toml'

@@ -1,0 +1,6 @@
+[[grants]]
+rule = "SUP-001"
+target = "src/sample.py"
+rationale = "Paired green fixture: complete grant data for validation only"
+expiry = "2099-12-31"
+approval = "reviews/ref.md"

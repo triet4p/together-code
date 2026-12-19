@@ -1,0 +1,22 @@
+id = "DEP-001"
+version = 1
+kind = "hard"
+claim = "A new import edge in the head tree that closes a cycle in the declared Python import graph is a finding at the new import; a pre-existing cycle and a new edge that closes no cycle are not"
+trigger = ["python"]
+applies = { include = ["**/*.py"], exclude = [] }
+verifier = "check:python/import-cycles"
+predicate = "the regular .py files under the import root declared at the base are indexed from both resolved trees (import and from-import, including relative forms); an edge present at the head but not at the base whose target reaches its source inside the head graph fires once at the new import, with the cycle path as evidence"
+
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "closing a cycle only through a dynamic import the static graph does not claim to resolve",
+  "hiding the new edge behind a module outside the declared import root",
+  "re-stamping an unchanged cyclic edge as if it were new",
+]
+fixtures = { red = "fixtures/DEP-001/red", green = "fixtures/DEP-001/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

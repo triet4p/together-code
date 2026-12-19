@@ -1,0 +1,22 @@
+id = "SUP-003"
+version = 1
+kind = "hard"
+claim = "An inline '# noqa: F401' that suppresses nothing under the Ruff version pinned at the base is a stale-suppression finding bound to that exact run; a needed suppression, and removing the unused import together with its suppression, are clean"
+trigger = ["python"]
+applies = { include = ["**/*.py"], exclude = [] }
+verifier = "native:ruff/stale-noqa"
+predicate = "the shared Ruff lint run selected with F401,RUF100 at the base pin reports RUF100 for the inline form on a changed line; only that bound form is stamped SUP-003, while bare, wildcard, file-wide, mixed, off-region, or other-code forms keep their native diagnostic without stale coverage"
+
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "moving a stale suppression onto a line the diff did not change",
+  "naming rule codes that do not match the underlying diagnostic",
+  "widening an inline suppression to a file-wide directive to escape the audit",
+]
+fixtures = { red = "fixtures/SUP-003/red", green = "fixtures/SUP-003/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

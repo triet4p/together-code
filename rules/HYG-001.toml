@@ -1,0 +1,21 @@
+id = "HYG-001"
+version = 1
+kind = "hard"
+claim = "A line newly added or newly brought into scope must not contain a workstation absolute path matching a form declared at the base; deployment paths allowed exactly at the base for one source path and literal are not findings, and unchanged lines the base already carried are not re-judged"
+trigger = ["git"]
+applies = { include = ["**"], exclude = [] }
+verifier = "check:change/absolute-paths"
+predicate = "regular UTF-8 head blobs are searched only on new head lines (whole content for added, copied, or newly in-scope files; pure renames inside the same scope are not re-judged) for the rooted literals of the forms declared at the base whose path globs cover the file, matched at a segment boundary on any host OS; a deployment allow suppresses only its exact form, source path, and literal, findings name the form and location without echoing the matched token, and an in-scope blob that cannot be decoded is incomplete"
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "spelling the same machine path with a prefix no declared form covers",
+  "splitting the literal across lines or escaping it so the rooted token never appears",
+  "relaxing a form or deployment allow in the head instead of the base, where the declaration is read",
+]
+fixtures = { red = "fixtures/HYG-001/red", green = "fixtures/HYG-001/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

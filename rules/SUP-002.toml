@@ -1,0 +1,22 @@
+id = "SUP-002"
+version = 1
+kind = "protocol"
+claim = "Exception grants in .swe/exceptions.toml are checked as data only: doctor validates grant shape, active-rule/approval/target references in the caller-supplied snapshot, and expiry, and a grant-data-valid note is never a disposition"
+trigger = ["exceptions"]
+applies = { include = [".swe/exceptions.toml"], exclude = [] }
+verifier = "check:exceptions/grant-data"
+predicate = "doctor reads the exceptions file at the caller-supplied snapshot ref and validates each grant record's shape, rule/target/approval references against that snapshot, and expiry against one snapshot clock; approval content is never read and no grant is accepted, suppressed, or counted"
+binding = { gate = "doctor", required = false, severity = "warning" }
+precedence = "project"
+verdict = "artifact"
+consumer = "reviewer"
+
+bypass = [
+  "treating a grant-data-valid note as acceptance or a reviewer disposition",
+  "editing the grant, approval, or target in the worktree after the snapshot ref was chosen",
+  "naming a non-existent or renamed approval file that no longer resolves in the snapshot",
+]
+fixtures = { red = "fixtures/SUP-002/red", green = "fixtures/SUP-002/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

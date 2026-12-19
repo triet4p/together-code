@@ -1,0 +1,21 @@
+id = "CFG-002"
+version = 1
+kind = "hard"
+claim = "The required native Ruff run must execute the pinned Ruff version: the first Ruff on PATH is probed and that same executable runs the check, and an observed version other than the pin is a CFG-002 finding with the required run incomplete, never a pass or a fallback to a later Ruff"
+trigger = ["python"]
+applies = { include = ["**/*.py"], exclude = [] }
+verifier = "native:ruff:pin"
+predicate = "the pinned Ruff version from tools/ruff.lock is compared against the version observed from the first Ruff executable resolved on PATH; that same absolute executable runs the required check with --select F401,RUF100, and a completed run carries native exit 0 or 1 with findings matching the native payload"
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "putting a different Ruff first on PATH and a pinned Ruff later, hoping for fallback",
+  "checking only that a lock file exists instead of probing the executable that runs",
+  "probing one executable and spawning the check through a second PATH resolution",
+]
+fixtures = { red = "fixtures/CFG-002/red", green = "fixtures/CFG-002/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

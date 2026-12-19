@@ -1,0 +1,14 @@
+# Fixture policy for the Python floor cases.
+enabled = true
+strict = false
+
+[python_floor]
+import_root = "src"
+type_root = "typed"
+workflow = ".github/workflows/fixture-stage.yml"
+job = "test"
+step = "pytest"
+
+[python_floor.stage]
+id = "unit"
+paths = ["tests/test_stage.txt"]

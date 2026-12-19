@@ -1,0 +1,21 @@
+id = "SCP-002"
+version = 1
+kind = "hard"
+claim = "Every commit reachable from head but not base must stay within the per-commit added-line budget: up to 800 text lines added against its first parent is clean, 801 to 2000 is a visible advisory finding, and over 2000 is a blocking error finding naming the commit"
+trigger = ["git"]
+applies = { include = ["**"], exclude = [] }
+verifier = "check:commit-budget/lines"
+predicate = "commits in base..head are measured once each with git diff --numstat -z against their first parent (the empty tree for a root); text additions are summed per commit and never across the range, binary entries contribute no lines, and each commit over 800 fires once at the repository location with its full OID, added count, and both thresholds in the message"
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "committing an oversize change and reverting it in a later commit, which still fires at the oversize commit OID",
+  "converting added text to a binary form so no text lines are counted",
+  "lowering the thresholds in the head policy or rule record instead of the base, where the binding is read",
+]
+fixtures = { red = "fixtures/SCP-002/red", green = "fixtures/SCP-002/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

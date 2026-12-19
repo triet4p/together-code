@@ -1,0 +1,5 @@
+[edge_policy.python]
+import_root = "src"
+boundaries = { existing = ["a", "b", "c"], source = ["x"], public = ["y"], internal = ["z"] }
+allow = [["existing", "existing"], ["source", "public"], ["source", "internal"]]
+deny = []

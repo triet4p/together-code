@@ -1,0 +1,22 @@
+id = "TST-006"
+version = 1
+kind = "hard"
+claim = "The declared Python test stage must map to the workflow job and step named at the base running the literal pytest collection for the same stage scope, and that collection must observe at least one node; an unmapped, mismatched, or empty stage is a finding, and scope that would need candidate import is incomplete rather than empty"
+trigger = ["python"]
+applies = { include = ["**/*.py", "**/*.txt"], exclude = [] }
+verifier = "check:python/stage-mapping"
+predicate = "the stage declared at the base (id, paths, workflow, job, step) is matched against the base workflow parsed as data: the job and step must exist and the step command must be the literal pytest invocation for the same stage scope; the declared text collection must then complete under the pinned pytest with no unsupported path and at least one observed node"
+
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "naming a similar job or step whose command collects a different scope",
+  "substituting a reusable-workflow or expression step for the literal pytest command",
+  "claiming collection from a static scan of test files instead of the observed pytest result",
+]
+fixtures = { red = "fixtures/TST-006/red", green = "fixtures/TST-006/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

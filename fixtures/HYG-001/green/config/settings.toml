@@ -1,0 +1,6 @@
+# fixture settings
+home_dir = "home/work/settings.toml"
+deploy_dir = "/home/alice/deploy/settings.toml"
+win_deploy_dir = 'C:\Users\alice\deploy\settings.toml'
+docs_url = "https://example.invalid/home/alice/work"
+near_dir = "/home/alice-bob/work/settings.toml"

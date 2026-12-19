@@ -1,0 +1,6 @@
+allowed source line one, edited on the green path
+allowed source line two
+allowed source line three
+allowed source line four
+allowed source line five
+allowed source line six

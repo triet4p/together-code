@@ -1,0 +1,5 @@
+[[grants]]
+rule = "SUP-001"
+target = "src/sample.py"
+rationale = "Paired red fixture: the approval field is intentionally missing"
+expiry = "2099-12-31"

@@ -1,0 +1,21 @@
+id = "HYG-004"
+version = 1
+kind = "hard"
+claim = "A path that newly appears tracked at head must not match a denied glob declared at the base unless the exact destination is declared shipped at the base; editing or deleting an already tracked denied path is not an addition"
+trigger = ["git"]
+applies = { include = ["**"], exclude = [] }
+verifier = "check:change/tracked-paths"
+predicate = "destination names present in the head tree but absent from the base tree (plain adds, copy destinations, and rename destinations, every Git entry kind judged by name only) are matched case-sensitively against the base tracked_deny globs; an exact shipped_paths entry wins for that one path and nowhere else, untracked worktree files are never judged, and .gitignore, content, or extension never decides"
+binding = { gate = "CI", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "renaming a forbidden destination to a near-name sibling hoping the shipped allow covers it",
+  "keeping the file untracked in the worktree so no tracked destination exists to judge",
+  "widening tracked_deny or shipped_paths in the head instead of the base, where the declaration is read",
+]
+fixtures = { red = "fixtures/HYG-004/red", green = "fixtures/HYG-004/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

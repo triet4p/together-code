@@ -1,0 +1,9 @@
+name: fixture-stage
+on:
+  push:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - id: pytest
+        run: python -m pytest --doctest-glob=test_*.txt tests/test_stage.txt

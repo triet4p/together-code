@@ -1,0 +1,8 @@
+uc = "add-parser-variant"
+allow = [
+  "src/parser/**",
+  ".swe/scope/task-parser.toml",
+  ".swe/seams/add-parser-variant.toml",
+]
+deny = []
+exclude = []

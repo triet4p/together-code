@@ -1,0 +1,29 @@
+# Fixture policy for the change-hygiene cases.
+enabled = true
+strict = false
+
+[change_hygiene]
+tracked_deny = ["build/**"]
+shipped_paths = ["build/shipped.txt"]
+secret_paths = ["config/**", "build/**"]
+secret_rule_ids = ["github-pat", "github-fine-grained-pat"]
+
+[[change_hygiene.absolute_forms]]
+id = "home"
+paths = ["config/**"]
+prefix = "/home/alice/"
+
+[[change_hygiene.absolute_forms]]
+id = "win-home"
+paths = ["config/**"]
+prefix = "C:\\Users\\alice\\"
+
+[[change_hygiene.deployment_allow]]
+form = "home"
+path = "config/settings.toml"
+literal = "/home/alice/deploy/settings.toml"
+
+[[change_hygiene.deployment_allow]]
+form = "win-home"
+path = "config/settings.toml"
+literal = "C:\\Users\\alice\\deploy\\settings.toml"

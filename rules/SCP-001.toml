@@ -1,0 +1,25 @@
+# Scope replay derives its approval manifest from `applies`: `include`
+# patterns become the manifest `allow` globs and `exclude` patterns the
+# `forbid` globs, so this record pins the fixture task's scope shape.
+id = "SCP-001"
+version = 1
+kind = "hard"
+claim = "Every path changed between the approved base and head (both ends of a rename or copy, deletions included) must be covered by the approved scope manifest, and a forbidden path always blocks"
+trigger = ["git"]
+applies = { include = ["allowed/**"], exclude = ["restricted/**"] }
+verifier = "check:scope/paths"
+predicate = "git diff --name-status -z -M -C --find-copies-harder paths are judged against the approved manifest (forbid wins over allow and extensions); one finding per path, forbidden-path wins over outside-scope"
+
+binding = { gate = "pre-commit", required = true, severity = "error" }
+precedence = "floor"
+verdict = "code"
+
+bypass = [
+  "editing the candidate copy of the manifest to widen allow",
+  "renaming a path so only one end of the rename is judged",
+  "committing work before the approved manifest exists (scope-after-fact)",
+]
+fixtures = { red = "fixtures/SCP-001/red", green = "fixtures/SCP-001/green" }
+evidence = []
+status = "active"
+owner = "aw-swe"

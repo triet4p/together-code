@@ -1,0 +1,6 @@
+# Fixture policy for the schema-description cases.
+enabled = true
+strict = false
+
+[schema_description]
+paths = ["schemas/outbound.schema.json"]
