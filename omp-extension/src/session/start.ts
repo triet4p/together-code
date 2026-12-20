@@ -19,7 +19,7 @@
 // safely re-register the identical payload — it never replays a
 // different mutation.
 import { ensureDaemon, type DaemonConnection, type EnsureOptions, type Logger } from "../daemon/launcher.js";
-import type { AgentRow } from "../daemon/client.js";
+import type { AgentRow, DaemonClient } from "../daemon/client.js";
 import type { ExtensionContextLike } from "../types.js";
 
 export type DaemonRole = "main" | "subagent";
@@ -114,6 +114,20 @@ export class SessionBinding {
       spawned: result.spawned,
     });
     return result;
+  }
+
+  /**
+   * The session-bound daemon client for later tools: ensures/registers
+   * first (re-registering after daemon loss), then returns the live
+   * authenticated loopback client. Throws when the daemon cannot be
+   * ensured or the session cannot be registered.
+   */
+  async getClient(): Promise<DaemonClient> {
+    await this.ensureRegistered();
+    if (this.connection === null) {
+      throw new Error("together-code: daemon connection unavailable after registration");
+    }
+    return this.connection.client;
   }
 
   private async freshCacheHit(conn: DaemonConnection): Promise<RegistrationResult | null> {

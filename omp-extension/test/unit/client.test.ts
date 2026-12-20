@@ -60,6 +60,49 @@ describe("DaemonClient auth", () => {
   });
 });
 
+describe("DaemonClient task proxy wire", () => {
+  it("PATCHes task updates with only the supplied body fields", async () => {
+    let seenMethod: string | undefined;
+    let seenUrl: string | undefined;
+    let seenBody: unknown;
+    const fetchImpl = async (input: string, init?: RequestInit) => {
+      seenUrl = input;
+      seenMethod = init?.method;
+      seenBody = JSON.parse(String(init?.body));
+      return new Response(
+        JSON.stringify({ id: 3, workspace_id: WS, plan_id: null, title: "t", state: "done" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const client = new DaemonClient("http://127.0.0.1:18765", "t", { fetchImpl });
+    const row = await client.updateTask(3, { state: "done", evidence_ref_id: "ev-1" });
+    expect(seenMethod).toBe("PATCH");
+    expect(seenUrl).toBe("http://127.0.0.1:18765/tasks/3");
+    expect(seenBody).toEqual({ state: "done", evidence_ref_id: "ev-1" });
+    expect(row.state).toBe("done");
+  });
+
+  it("builds list query strings and dependency routes", async () => {
+    const urls: string[] = [];
+    const fetchImpl = async (input: string, _init?: RequestInit) => {
+      urls.push(input);
+      return new Response(JSON.stringify({ tasks: [], dependencies: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const client = new DaemonClient("http://127.0.0.1:18765", "t", { fetchImpl });
+    await client.listTasks({ state: "ready", assigneeAgentId: "a1", planId: 7, limit: 10 });
+    await client.listDependencies(3);
+    await client.listInbox({ status: "pending" });
+    expect(urls).toEqual([
+      "http://127.0.0.1:18765/tasks?state=ready&assignee_agent_id=a1&plan_id=7&limit=10",
+      "http://127.0.0.1:18765/tasks/3/dependencies",
+      "http://127.0.0.1:18765/inbox?status=pending",
+    ]);
+  });
+});
+
 describe("validateHealth", () => {
   it("adopts only the correct workspace", () => {
     const ok = validateHealth({ ok: true, workspace_id: WS, pid: 5, started_at: "t" }, WS);

@@ -20,6 +20,42 @@ export type SessionStartHandler = (
   ctx: ExtensionContextLike,
 ) => Promise<void> | void;
 
+export interface ToolResultLike {
+  content: { type: "text"; text: string }[];
+  details?: Record<string, unknown>;
+}
+
+export type ToolExecuteLike = (
+  toolCallId: string,
+  params: Record<string, unknown>,
+  signal?: AbortSignal | null,
+  onUpdate?: unknown,
+  ctx?: unknown,
+) => Promise<ToolResultLike>;
+
+export interface ToolDefinitionLike {
+  name: string;
+  label: string;
+  description: string;
+  parameters?: unknown;
+  execute: ToolExecuteLike;
+}
+
+/** Minimal structural slice of the zod-compatible builder OMP injects as `pi.zod`. */
+export interface ZodChainLike {
+  optional(): unknown;
+  int(): ZodChainLike;
+}
+
+export interface ZodLike {
+  object(shape: Record<string, unknown>): unknown;
+  string(): ZodChainLike;
+  number(): ZodChainLike;
+  enum(values: readonly string[]): ZodChainLike;
+}
+
 export interface ExtensionAPILike {
   on(event: "session_start", handler: SessionStartHandler): void;
+  registerTool(definition: ToolDefinitionLike): void;
+  zod?: ZodLike;
 }

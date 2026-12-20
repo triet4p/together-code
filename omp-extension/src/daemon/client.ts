@@ -16,6 +16,100 @@ export interface HealthPayload {
   [key: string]: unknown;
 }
 
+/** One tasks row as stored by the daemon proxy (evidence is references only). */
+export interface TaskRow {
+  id: number;
+  workspace_id: string;
+  plan_id: number | null;
+  title: string;
+  state: string;
+  assignee_agent_id: string | null;
+  blocked_reason: string | null;
+  blocked_next_action: string | null;
+  evidence_link: string | null;
+  evidence_ref_id: string | null;
+  evidence_digest: string | null;
+  created_at: string;
+  updated_at: string;
+  [key: string]: unknown;
+}
+
+export interface DependencyRow {
+  id: number;
+  workspace_id: string;
+  task_id: number;
+  depends_on_task_id: number;
+  created_at: string;
+  updated_at: string;
+  [key: string]: unknown;
+}
+
+export interface WorkspaceRow {
+  id: string;
+  display_name: string;
+  created_at: string;
+  updated_at: string;
+  [key: string]: unknown;
+}
+
+export interface PlanRow {
+  id: number;
+  workspace_id: string;
+  title: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  [key: string]: unknown;
+}
+
+export interface InboxRow {
+  id: number;
+  workspace_id: string;
+  target_agent_id: string | null;
+  target_session_id: string | null;
+  message: string;
+  dedup_key: string;
+  status: string;
+  delivered_at: string | null;
+  acked_at: string | null;
+  created_at: string;
+  updated_at: string;
+  [key: string]: unknown;
+}
+
+/** Body for POST /tasks; only provided fields are sent. */
+export interface CreateTaskBody {
+  title: string;
+  state?: string;
+  plan_id?: number;
+  assignee_agent_id?: string;
+  blocked_reason?: string;
+  blocked_next_action?: string;
+  evidence_link?: string;
+  evidence_ref_id?: string;
+  evidence_digest?: string;
+}
+
+/** Body for PATCH /tasks/{id}; only provided fields are sent. */
+export interface UpdateTaskBody {
+  title?: string;
+  state?: string;
+  plan_id?: number;
+  assignee_agent_id?: string;
+  blocked_reason?: string;
+  blocked_next_action?: string;
+  evidence_link?: string;
+  evidence_ref_id?: string;
+  evidence_digest?: string;
+}
+
+export interface TaskListQuery {
+  state?: string;
+  assigneeAgentId?: string;
+  planId?: number;
+  limit?: number;
+}
+
 export interface AgentRow {
   id?: number;
   workspace_id?: string;
@@ -74,7 +168,7 @@ export class DaemonClient {
 
   private async request<T>(
     operation: string,
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PATCH",
     route: string,
     body?: unknown,
     timeoutMs?: number,
@@ -137,6 +231,70 @@ export class DaemonClient {
     if (input.workspaceId !== undefined) body["workspace_id"] = input.workspaceId;
     if (input.agentId !== undefined) body["agent_id"] = input.agentId;
     return this.request<AgentRow>("register agent", "POST", "/agents/register", body);
+  }
+
+  async createTask(body: CreateTaskBody): Promise<TaskRow> {
+    return this.request<TaskRow>("create task", "POST", "/tasks", body);
+  }
+
+  async listTasks(query: TaskListQuery = {}): Promise<{ tasks: TaskRow[] }> {
+    const params = new URLSearchParams();
+    if (query.state !== undefined) params.set("state", query.state);
+    if (query.assigneeAgentId !== undefined) params.set("assignee_agent_id", query.assigneeAgentId);
+    if (query.planId !== undefined) params.set("plan_id", String(query.planId));
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const qs = params.toString();
+    return this.request<{ tasks: TaskRow[] }>("list tasks", "GET", `/tasks${qs === "" ? "" : `?${qs}`}`);
+  }
+
+  async getTask(id: number): Promise<TaskRow> {
+    return this.request<TaskRow>("get task", "GET", `/tasks/${id}`);
+  }
+
+  async updateTask(id: number, body: UpdateTaskBody): Promise<TaskRow> {
+    return this.request<TaskRow>("update task", "PATCH", `/tasks/${id}`, body);
+  }
+
+  async addDependency(taskId: number, dependsOnTaskId: number): Promise<DependencyRow> {
+    return this.request<DependencyRow>("add dependency", "POST", `/tasks/${taskId}/dependencies`, {
+      depends_on_task_id: dependsOnTaskId,
+    });
+  }
+
+  async listDependencies(taskId: number): Promise<{ dependencies: DependencyRow[] }> {
+    return this.request<{ dependencies: DependencyRow[] }>(
+      "list dependencies",
+      "GET",
+      `/tasks/${taskId}/dependencies`,
+    );
+  }
+
+  async getWorkspace(): Promise<WorkspaceRow> {
+    return this.request<WorkspaceRow>("get workspace", "GET", "/workspace");
+  }
+
+  async listPlans(query: { status?: string; limit?: number } = {}): Promise<{ plans: PlanRow[] }> {
+    const params = new URLSearchParams();
+    if (query.status !== undefined) params.set("status", query.status);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const qs = params.toString();
+    return this.request<{ plans: PlanRow[] }>("list plans", "GET", `/plans${qs === "" ? "" : `?${qs}`}`);
+  }
+
+  async getPlan(id: number): Promise<PlanRow> {
+    return this.request<PlanRow>("get plan", "GET", `/plans/${id}`);
+  }
+
+  async listInbox(query: { status?: string; limit?: number } = {}): Promise<{ inbox: InboxRow[] }> {
+    const params = new URLSearchParams();
+    if (query.status !== undefined) params.set("status", query.status);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const qs = params.toString();
+    return this.request<{ inbox: InboxRow[] }>("list inbox", "GET", `/inbox${qs === "" ? "" : `?${qs}`}`);
+  }
+
+  async getInbox(id: number): Promise<InboxRow> {
+    return this.request<InboxRow>("get inbox", "GET", `/inbox/${id}`);
   }
 
   async registerSession(input: {

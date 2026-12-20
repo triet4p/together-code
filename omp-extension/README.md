@@ -64,6 +64,51 @@ never stops it.
   `/agents/register` is an upsert keyed by `(workspace_id, agent_id =
   session_id)`.
 
+## Tools
+
+Every `tc_*` tool proxies through the session-bound daemon client (loopback
+bearer only, via `SessionBinding.getClient()`); the daemon is authoritative
+for validation, state transitions and audit. Results are returned as JSON
+text with the structured payload in `details`. Daemon rejections fail the
+tool call with a distinct kind — `validation` (HTTP 400), `not_found` (404),
+`conflict` (409: illegal transition or concurrent change), `upstream`
+(5xx/auth), or `unreachable` (dropped connection) — and never report success.
+
+Task lifecycle (daemon-enforced): `pending → ready → in_progress →
+in_review → done`, with `blocked` reachable from pending/ready/in_progress/
+in_review and `blocked → ready` as the only exit; `done` is terminal.
+Entry states for create are `pending`, `ready`, `blocked`.
+
+| Tool | Inputs | Output | Errors / notes |
+|---|---|---|---|
+| `tc_task_create` | `title` (required), optional `state`, `plan_id`, `assignee_agent_id`, `blocked_reason`, `blocked_next_action`, `evidence_link`, `evidence_ref_id`, `evidence_digest` | `{task, reconciliation}` (`reconciliation: "applied"`) | daemon validation/conflict/upstream; see uncertain-write note below |
+| `tc_task_list` | optional `state`, `assignee_agent_id`, `plan_id`, `limit` | `{tasks}` | validation/not_found/upstream/unreachable |
+| `tc_task_get` | `task_id` | `{task}` | validation/not_found/upstream/unreachable |
+| `tc_task_update` | `task_id` plus any of `title`, `state`, `plan_id`, `assignee_agent_id`, `blocked_reason`, `blocked_next_action`, `evidence_link`, `evidence_ref_id`, `evidence_digest` (only provided fields are sent; empty evidence/assignee clears) | `{task, reconciliation}` | illegal transitions surface the daemon 409 verbatim — never auto-stepped; empty patch fails pre-flight with no daemon call |
+| `tc_task_done` | `task_id`, optional `evidence_link`, `evidence_ref_id`, `evidence_digest` (references only) | `{task, reconciliation}` with `state=done` | one guarded PATCH (`in_review → done`); illegal hops are rejected, never retried through intermediate states |
+| `tc_block` | `task_id`, `blocked_reason`, `blocked_next_action` (both required, non-empty) | `{task, reconciliation}` with `state=blocked` | missing/empty reason or next action fails pre-flight with **zero** daemon calls |
+| `tc_task_dependency_add` | `task_id`, `depends_on_task_id` | `{dependency, reconciliation}` | daemon rejects self-edges, duplicates and cycles (409) |
+| `tc_task_dependencies_list` | `task_id` | `{dependencies}` | validation/not_found/upstream/unreachable |
+| `tc_workspace_get` | — | `{workspace}` | upstream/unreachable |
+| `tc_plans_list` | optional `status` (`active`/`archived`), `limit` | `{plans}` | validation/upstream/unreachable |
+| `tc_plan_get` | `plan_id` | `{plan}` | validation/not_found/upstream/unreachable |
+| `tc_inbox_list` | optional `status` (`pending`/`delivered`/`acked`), `limit` | `{inbox}` | read-only: never forwards text, never changes delivery state |
+| `tc_inbox_get` | `inbox_id` | `{inbox}` | read-only: never forwards text, never changes delivery state |
+
+Evidence fields accept reference-shaped values only (bounded
+link/id/digest strings the daemon validates); progress text bodies are
+rejected daemon-side and never sent.
+
+**Uncertain writes:** if a mutation response is lost (HTTP 502 or dropped
+connection), the tool reconciles by safe GET read-back of the target and
+reports `reconciliation: "landed"` (read-back carries the intended values),
+or fails distinctly as `uncertain` with outcome `not_landed` (read-back
+shows the write did not land) or `unknown` (read-back failed/ambiguous).
+A mutation is never blindly re-POSTed or re-PATCHed.
+
+Question waiting (`tc_ask`) and inbox delivery acknowledgement are
+deliberately not part of this tool set.
+
 ## Daemon binary discovery
 
 The launcher resolves the daemon binary in this order:

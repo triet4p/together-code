@@ -11,6 +11,8 @@ import {
   type RegistrationResult,
   type SessionBinding,
 } from "./src/session/start.js";
+import { registerTcTools } from "./src/tools/register.js";
+import { TcTools } from "./src/tools/service.js";
 import type { ExtensionAPILike } from "./src/types.js";
 
 let activeBinding: SessionBinding | null = null;
@@ -33,6 +35,17 @@ export async function ensureActiveRegistration(): Promise<RegistrationResult> {
 }
 
 export default function (pi: ExtensionAPILike): void {
+  // Tools resolve the daemon through the session binding, so each call
+  // re-ensures/registers the session before use (see SessionBinding).
+  registerTcTools(
+    pi,
+    new TcTools(async () => {
+      if (activeBinding === null) {
+        throw new Error("together-code: no active session binding (session_start has not run)");
+      }
+      return activeBinding.getClient();
+    }),
+  );
   pi.on("session_start", async (_event, ctx) => {
     try {
       activeBinding = await handleSessionStart(ctx, { logger: defaultLogger });
