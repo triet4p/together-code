@@ -1,5 +1,13 @@
 import type { PublicConfig } from "./config";
 import type { SessionUserRef, WorkspaceRef } from "./session";
+import {
+  deriveAgentHealth,
+  formatRelativeAge,
+  parseHeartbeatMs,
+  workspacePickerLabel,
+  type AgentHealthRow,
+  type AgentsLoadState,
+} from "./workspaces";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tagName: K,
@@ -23,30 +31,122 @@ function placeholderView(heading: string, paragraphs: readonly string[]): HTMLEl
   return section;
 }
 
-// Protected placeholder content. Rendered only in the signed-in state.
-export function overviewView(workspaces: readonly WorkspaceRef[]): HTMLElement {
-  const view = placeholderView("Overview", [
-    "Signed in. This is still the placeholder shell — live progress arrives in later steps.",
-  ]);
+export interface OverviewHandlers {
+  onSelectWorkspace(workspaceId: string): void;
+  onRetryAgents(): void;
+}
 
-  const list = element("ul", "view-list");
-  for (const item of [
-    "Use the navigation above to move between this placeholder and Settings.",
-    "In a production build the service worker caches only this shell, so a reload without a connection still opens this page. Auth responses are never cached.",
-  ]) {
-    list.append(element("li", "", item));
-  }
-  view.append(list);
+export interface OverviewModel {
+  workspaces: readonly WorkspaceRef[];
+  selection: WorkspaceRef | null;
+  agents: readonly AgentHealthRow[];
+  agentsState: AgentsLoadState;
+  agentsError: string | null;
+  nowMs: number;
+}
 
-  const heading = element("h2", "view-subheading", "Authorized workspaces");
-  view.append(heading);
-  const workspaceList = element("ul", "view-list");
-  for (const workspace of workspaces) {
-    workspaceList.append(
-      element("li", "", workspace.displayName ?? workspace.id),
+// Protected content. Rendered only in the signed-in state, with the
+// selection already resolved against the visible workspaces by the store.
+export function overviewView(model: OverviewModel, handlers: OverviewHandlers): HTMLElement {
+  const view = element("section", "view");
+  view.append(element("h1", "view-heading", "Overview"));
+
+  if (model.workspaces.length === 0) {
+    view.append(
+      element(
+        "p",
+        "view-text",
+        "No workspaces are assigned to this account. Ask an administrator to grant access, then sign in again.",
+      ),
     );
+    return view;
   }
-  view.append(workspaceList);
+
+  const selection =
+    model.selection !== null &&
+    model.workspaces.some((candidate) => candidate.id === model.selection!.id)
+      ? model.workspaces.find((candidate) => candidate.id === model.selection!.id)!
+      : model.workspaces[0]!;
+
+  const pickerRow = element("div", "workspace-picker-row");
+  const pickerLabel = element("label", "workspace-picker-label", "Workspace");
+  pickerLabel.htmlFor = "workspace-picker";
+  const picker = element("select", "workspace-picker");
+  picker.id = "workspace-picker";
+  picker.setAttribute("aria-label", "Workspace");
+  for (const workspace of model.workspaces) {
+    const option = element("option", "", workspacePickerLabel(workspace, model.workspaces));
+    option.value = workspace.id;
+    option.selected = workspace.id === selection.id;
+    picker.append(option);
+  }
+  picker.addEventListener("change", () => {
+    handlers.onSelectWorkspace(picker.value);
+  });
+  pickerRow.append(pickerLabel, picker);
+  view.append(pickerRow);
+
+  const selectedHeading = element("h2", "view-subheading", selection.displayName ?? selection.id);
+  view.append(selectedHeading);
+  const idLine = element("p", "workspace-id-line");
+  idLine.append(element("span", "", "Workspace ID "));
+  const idCode = element("code", "workspace-id", selection.id);
+  idLine.append(idCode);
+  view.append(idLine);
+
+  view.append(element("h2", "view-subheading", "Agents"));
+
+  const agentsSection = element("div", "agents-section");
+  if (model.agentsState === "loading") {
+    agentsSection.append(element("p", "view-text", "Loading agents…"));
+  } else if (model.agentsState === "error") {
+    const alert = element("p", "auth-error", `Could not load agents: ${model.agentsError ?? "unknown error"}`);
+    alert.setAttribute("role", "alert");
+    agentsSection.append(alert);
+    const retry = element("button", "auth-button auth-button-secondary agents-retry", "Retry");
+    retry.type = "button";
+    retry.addEventListener("click", () => {
+      handlers.onRetryAgents();
+    });
+    agentsSection.append(retry);
+  } else if (model.agents.length === 0) {
+    const empty = element("p", "view-text agents-empty");
+    const strong = element("strong", "", "No agents seen yet");
+    empty.append(strong, document.createTextNode(
+      ". Agents appear here after a connected session sends its first heartbeat.",
+    ));
+    agentsSection.append(empty);
+  } else {
+    const list = element("ul", "agent-list");
+    for (const agent of model.agents) {
+      const derived = deriveAgentHealth(agent, model.nowMs);
+      const row = element("li", "agent-row");
+      row.dataset.agentId = agent.agentId;
+      row.dataset.persistedStatus = derived.persistedStatus;
+      row.dataset.health = derived.effective;
+      row.append(element("span", "agent-role", agent.role || "—"));
+      row.append(element("span", "agent-id", agent.agentId));
+      const status = element(
+        "span",
+        `agent-status agent-status-${derived.effective.replace(/[^a-z_]/g, "-")}`,
+        derived.label,
+      );
+      row.append(status);
+      const heartbeatMs = parseHeartbeatMs(agent.lastHeartbeatAt);
+      const time = element("time", "agent-last-seen", formatRelativeAge(agent.lastHeartbeatAt, model.nowMs));
+      if (heartbeatMs === null) {
+        time.title = "No heartbeat recorded";
+      } else {
+        const iso = new Date(heartbeatMs).toISOString();
+        time.dateTime = iso;
+        time.title = iso;
+      }
+      row.append(time);
+      list.append(row);
+    }
+    agentsSection.append(list);
+  }
+  view.append(agentsSection);
   return view;
 }
 

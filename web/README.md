@@ -88,6 +88,43 @@ Routing is hash-based (`#/` Overview, `#/settings` Settings) so the shell
 works on any static host with no rewrite rules; the hash never reaches the
 server.
 
+## Workspaces and agent health
+
+Signed in, the Overview shows a workspace picker and the selected
+workspace's agents. Everything is keyed by workspace **ID**; display names
+are display text only. When two visible workspaces share a display name,
+the picker appends a short ID suffix (e.g. `Shared …ab12`) so the entries
+stay distinguishable. The selected workspace ID is persisted in
+`localStorage` under `together-code:selected-workspace-id`; on load it is
+validated against the workspaces visible to the signed-in account
+(RLS-enforced membership) and falls back to the first visible workspace —
+a stored ID for an inaccessible workspace is never rendered. Switching
+workspace clears the previous workspace's agent rows synchronously and
+drops any late fetch for the old selection (session epoch + selection
+generation), so no stale rows cross over.
+
+Each agent row shows role, agent ID, status, and last-seen time (relative
+age, with the absolute heartbeat timestamp as the time element's title).
+The persisted `agents.status` is shown verbatim **except** one local
+derivation:
+
+- The OMP extension sends a heartbeat per registered session every 10
+  seconds, stamping that session's own `agents` row — those per-session
+  beats are what drive `last_heartbeat_at`. The daemon's separate workspace
+  heartbeat (15s default) is entrypoint-level liveness for at most one
+  configured agent identity: it is **not** per-session agent liveness, it
+  never beats the rows the extension registers, and it is not the cadence
+  this rule uses.
+- `online` with a heartbeat at most 30 seconds old (three beats) → **Live**.
+- `online` with a heartbeat older than 30 seconds (or none recorded) →
+  **Stale (derived)** — a purely local label; nothing is written back.
+- Persisted `offline`, `stale`, and `attention_needed` are always shown
+  as-is, regardless of heartbeat age.
+
+Displayed ages recompute every 5 seconds without refetching; agents are
+refetched when the selection changes or the session signs in. The phone
+only ever runs read-only selects against `workspaces` and `agents`.
+
 ## Service worker and cache scope
 
 `public/sw.js` is served from the site root in production builds and
@@ -206,6 +243,7 @@ src/
   config.ts           public env values (VITE_SUPABASE_URL, publishable key)
   supabase-client.ts  the one browser client factory (public env only)
   session.ts          session state machine + epoch in-flight guard
+  workspaces.ts       workspace selection store + agent health/freshness rule
   styles.css          responsive shell styles (light/dark)
 vite.config.ts        optional local-HTTPS dev/preview via env cert paths
 ```

@@ -217,6 +217,107 @@ body {
   font-size: 1.125rem;
 }
 
+.workspace-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+
+.workspace-picker-label {
+  font-weight: 600;
+}
+
+.workspace-picker {
+  font: inherit;
+  max-width: 100%;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.workspace-id-line {
+  margin: 0 0 1rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.workspace-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.agent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.agent-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem 0.75rem;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.75rem;
+}
+
+.agent-role {
+  font-weight: 700;
+  min-width: 5.5rem;
+}
+
+.agent-id {
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.agent-status {
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.agent-status-live {
+  color: #14632b;
+  border-color: #14632b;
+}
+
+.agent-status-derived-stale,
+.agent-status-stale {
+  color: #8a5a00;
+  border-color: #8a5a00;
+}
+
+.agent-status-attention_needed {
+  color: #b3261e;
+  border-color: #b3261e;
+}
+
+.agent-status-offline {
+  color: var(--ink-soft);
+}
+
+.agent-last-seen {
+  margin-left: auto;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.agents-retry {
+  width: auto;
+}
+
 .app-footer {
   padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
   text-align: center;

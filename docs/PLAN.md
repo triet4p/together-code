@@ -80,8 +80,8 @@ Detailed sprint plan links are added here as each `docs/sprint-plans/sprint-<N>.
 ## Current Status
 
 - **Phase:** Sprint 3 closed (M2 exit met with limitations); M3 planned. No CI yet.
-- **Active sprint:** [Sprint 4](sprint-plans/sprint-4.md) (M3 — Phone PWA) — T1–T3 done; T4 next.
-- **Next step:** execute Sprint 4 T4→T12 per plan (owner approvals recorded in the sprint plan header); push support/sender scope decided at the T9 gate before T10. Ack session-eligibility hardening remains open under AMEND-2 (workspace-boundary behavior accepted for now — see decisions).
+- **Active sprint:** [Sprint 4](sprint-plans/sprint-4.md) (M3 — Phone PWA) — T1–T4 done; T5 next.
+- **Next step:** execute Sprint 4 T5→T12 per plan (owner approvals recorded in the sprint plan header); push support/sender scope decided at the T9 gate before T10. Ack session-eligibility hardening remains open under AMEND-2 (workspace-boundary behavior accepted for now — see decisions).
 - **Completed sprints:** Sprint 3 (M2) — closed with limitations (TUI composer path covered by RPC evidence only, Unix/macOS runtime unmeasured, ack bearer-only accepted as workspace trust boundary pending owner hardening decision; see decisions 2026-12-20 M2-exit entry). Sprint 2 (M1) — closed with R1 limitations (live authenticated delivery/heartbeat/poll unproven without scoped token; see decisions 2026-12-20 M1-exit entry). Sprint 1 (M0) — closed. T1 `711cf719`, T2 `543d80da`, T3 `827e0a23` pushed. T4 proven (spawn/adopt/race/survival/long-poll). T5 proven (main/subagent discrimination + idle wake). T6 Realtime AMENDED (mechanic proven live; setup via session pooler). T7 scoped token AMENDED (grant-layer denial live; case-(d) proof waived by owner 2026-12-20). T8 PASS (review R1); checkpoint lands with the close-out commit.
 
 ## Backlog / Future Work

@@ -10,6 +10,11 @@ import {
   signInView,
   unauthorizedView,
 } from "./views";
+import {
+  AGENT_TICK_MS,
+  createWorkspaceStore,
+  type AgentsClientLike,
+} from "./workspaces";
 import "./styles.css";
 
 const viewRootElement = document.querySelector<HTMLElement>("#view");
@@ -25,7 +30,12 @@ if (authAreaElement === null) {
 const authArea: HTMLElement = authAreaElement;
 
 const config = readPublicConfig();
-const manager = createSessionManager(createBrowserClient(config));
+const client = createBrowserClient(config);
+const manager = createSessionManager(client);
+const workspaceStore = createWorkspaceStore({
+  client: client as unknown as AgentsClientLike | null,
+  guard: manager,
+});
 
 function renderAuthArea(snapshot: SessionSnapshot): void {
   authArea.replaceChildren();
@@ -92,7 +102,24 @@ function render(): void {
     viewRoot.replaceChildren(
       route === "settings"
         ? settingsView(config, state.user, state.workspaces)
-        : overviewView(state.workspaces),
+        : overviewView(
+            {
+              workspaces: state.workspaces,
+              selection: workspaceStore.getSnapshot().selection,
+              agents: workspaceStore.getSnapshot().agents,
+              agentsState: workspaceStore.getSnapshot().agentsState,
+              agentsError: workspaceStore.getSnapshot().agentsError,
+              nowMs: Date.now(),
+            },
+            {
+              onSelectWorkspace: (workspaceId) => {
+                workspaceStore.select(workspaceId);
+              },
+              onRetryAgents: () => {
+                workspaceStore.retryAgents();
+              },
+            },
+          ),
     );
   }
 
@@ -111,8 +138,41 @@ function render(): void {
   }
 }
 
+// Registered before the render listener so the store is already synced when
+// the view paints: signed-in validates/persists the selection and fetches
+// its agents; every other state drops selection data (epoch guard also
+// drops any in-flight fetch for the previous identity). The persisted
+// selection is cleared on sign-out/unauthorized and on an identity switch,
+// so a later identity on this browser never inherits it; it is kept only
+// during `initializing`, where a same-identity session restore (reload)
+// must still find it.
+let lastSignedInUserId: string | null = null;
+manager.subscribe((snapshot) => {
+  const state = snapshot.state;
+  if (state.kind === "signed-in") {
+    if (lastSignedInUserId !== null && lastSignedInUserId !== state.user.id) {
+      workspaceStore.invalidate();
+    }
+    lastSignedInUserId = state.user.id;
+    workspaceStore.syncWorkspaces(state.workspaces);
+  } else if (state.kind === "initializing") {
+    workspaceStore.invalidate(false);
+  } else {
+    workspaceStore.invalidate();
+    if (state.kind === "signed-out") {
+      lastSignedInUserId = null;
+    }
+  }
+});
 manager.subscribe(render);
+workspaceStore.subscribe(render);
 window.addEventListener("hashchange", render);
+// Ages/labels recompute locally every tick; heartbeats are NOT refetched.
+window.setInterval(() => {
+  if (workspaceStore.getSnapshot().selection !== null) {
+    render();
+  }
+}, AGENT_TICK_MS);
 render();
 void manager.init();
 
