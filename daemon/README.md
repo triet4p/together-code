@@ -79,10 +79,14 @@ ignore entry in that folder's `.gitignore`.
 Ownership is an atomic `mkdir` lock with a post-claim ownership
 re-check. A contender that finds a live owner (health endpoint answers,
 or a live pid inside the freshness horizon) exits cleanly and adopts the
-running instance instead of spawning a duplicate. A lock is broken only
-when it is older than the stale horizon, its health probe fails, and its
-recorded pid is dead. Release never removes a lock carrying a foreign
-ownership token.
+running instance instead of spawning a duplicate. A lock whose owner
+answers its health endpoint is never broken. Ahead of the stale horizon
+(30s by default) a lock is broken only when its recorded pid is
+confirmed dead on this machine and the lock is at least 2s old (the
+dead-owner grace, which also covers a just-started owner). When the pid
+check is inconclusive, a lock is broken only past the stale horizon, and
+then only when its health probe fails and its recorded pid is not alive.
+Release never removes a lock carrying a foreign ownership token.
 
 ## Health endpoint
 
