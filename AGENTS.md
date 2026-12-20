@@ -4,11 +4,11 @@
 
 Together-code is a control plane for agents with two supreme goals: **progress management** (structured, centralized task tracking) and **remote management** (phone control). The final target is the complete product — never an MVP or narrowed throwaway scope (`.agents/memory/decisions.md`).
 
-**Current state: M1 landed (daemon + data foundation); extension/PWA not yet built.** Committed so far: governance/spec docs, aw-swe scope manifest + vendored rule catalog (`rules/`, Ruff pin), Go lint plugin (`.golangci.yml` + `.swe/plugins/go-lint/`), the Go daemon (`daemon/`, with tests), and Supabase migrations + runner (`supabase/`). Mechanism spikes live as uncommitted verification artifacts under `artifacts/sprint-1/` (not product code). Everything below marked *planned* is target design from the spec, not implemented reality. Never describe planned components as existing.
+**Current state: M2 landed (daemon + OMP extension + agent skill); PWA not yet built.** Committed so far: governance/spec docs, aw-swe scope manifest + vendored rule catalog (`rules/`, Ruff pin), Go lint plugin (`.golangci.yml` + `.swe/plugins/go-lint/`), the Go daemon (`daemon/`, with tests), Supabase migrations + runner (`supabase/`), the TypeScript OMP extension (`omp-extension/`), the agent skill (`.agents/skills/together-code/`), and scoped-token mint tooling (`supabase/tools/mint-token/`). Mechanism spikes live as uncommitted verification artifacts under `artifacts/sprint-1/` (not product code). Everything below marked *planned* is target design from the spec, not implemented reality. Never describe planned components as existing.
 
 ## Architecture & Data Flow
 
-Flow: Phone PWA (planned, M3) ↔ Supabase ↔ Go daemon (outside OMP, **implemented in M1**: Realtime + sparse PostgREST fallback) ↔ HTTP long-poll on `127.0.0.1` (**implemented in M1**) ↔ thin TypeScript OMP extension (planned, M2) ↔ agent.
+Flow: Phone PWA (planned, M3) ↔ Supabase ↔ Go daemon (outside OMP, **implemented in M1**: Realtime + sparse PostgREST fallback) ↔ HTTP long-poll on `127.0.0.1` (**implemented in M1**) ↔ thin TypeScript OMP extension (**implemented in M2**) ↔ agent.
 
 Key patterns (locked in `docs/problem-solution.md`):
 
@@ -22,11 +22,11 @@ Key patterns (locked in `docs/problem-solution.md`):
 
 - `docs/` — permanent spec; read `docs/problem-solution.md` first.
 - `.agents/memory/` — durable logs: `decisions.md` (append-only); `lessons-learned.md` per `skill://log-lesson` when created.
-- `daemon/` (Go, implemented), `supabase/` (SQL migrations + runner, implemented); planned: `omp-extension/` (TypeScript), `web/` (TypeScript PWA).
+- `daemon/` (Go, implemented), `supabase/` (SQL migrations + runner + `tools/mint-token`, implemented), `omp-extension/` (TypeScript, implemented); planned: `web/` (TypeScript PWA).
 
 ## Development Commands
 
-Daemon build/test commands exist (run from `daemon/`): `go test ./...`, `go vet ./...`, `gofmt -l .`, golangci-lint with committed `.golangci.yml` (pinned 1.64.8 under `.tmp/tools/`). Proven gates: `aw-swe plugin test .swe/plugins/go-lint` (exit 0, deterministic ×2), `aw-swe doctor` (exit 0 with pinned Ruff + wrong-Ruff env), `aw-swe check --protected-inputs` on ranges whose base is at/after the catalog commit `edcfef43` (per-task ranges verdict 0; older bases exit 2 forever). No `package.json`/Makefile/CI yet. Target commands once scaffolding lands:
+Daemon build/test commands exist (run from `daemon/`): `go test ./...`, `go vet ./...`, `gofmt -l .`, golangci-lint with committed `.golangci.yml` (pinned 1.64.8 under `.tmp/tools/`). Proven gates: `aw-swe plugin test .swe/plugins/go-lint` (exit 0, deterministic ×2), `aw-swe doctor` (exit 0 with pinned Ruff + wrong-Ruff env), `aw-swe check --protected-inputs` on ranges whose base is at/after the catalog commit `edcfef43` (per-task ranges verdict 0; older bases exit 2 forever). `omp-extension/package.json` pins `npm test` (unit + integration), `npm run typecheck`, and `npm run smoke` (tier-1 live smoke from real OMP sessions; exit 2 without credentials — never a pass). No Makefile/CI yet. Target commands once scaffolding lands:
 
 ```bash
 go test ./... && go vet ./... && gofmt -l .
@@ -57,7 +57,7 @@ aw-swe skills status                                 # installed skills drift ch
 
 - Go daemon: single static cross-platform binary, low idle RAM, no runtime deps.
 - TypeScript mandatory for the OMP extension (OMP loads TS/JS) and the phone PWA (one codebase for phone + desktop browser).
-- `aw-swe` binary (v1.0.1) for scope/receipt/check gates; Supabase for DB/Realtime/RLS. Go daemon speaks raw Realtime protocol + PostgREST — no Supabase SDK dependency.
+- `aw-swe` binary (v1.0.2) for scope/receipt/check gates; Supabase for DB/Realtime/RLS. Go daemon speaks raw Realtime protocol + PostgREST — no Supabase SDK dependency.
 
 ## Testing & QA
 
@@ -71,5 +71,6 @@ Skills by task (load the slice for the action in hand):
 
 - Coordination/flow: `skill://agent-workflow` (+ `skill://agent-workflow/references/omp.md` before any dispatch), `skill://implement-atomic-task` (worker slice), `skill://manage-plans` (plans/sprints).
 - aw-swe lanes: start at `skill://aw-swe-cli` (router) → `skill://aw-swe-scope`, `skill://aw-swe-check`, `skill://aw-swe-receipt`, `skill://aw-swe-plugin`, `skill://aw-swe-catalog`.
+- Project skill: `.agents/skills/together-code/` — the agent workflow for `tc_*` tools; OMP auto-discovers it from the workspace and loads it on demand.
 - Logging: `skill://log-decision`, `skill://log-lesson`, `skill://log-review` when a decision, bug lesson, or flow friction occurs.
 - Global floors: every file under `~/.agents/rules/` — this file takes precedence on style details, but the floors (file budget, phase-agnostic naming, portability) cannot be waived.

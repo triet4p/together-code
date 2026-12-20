@@ -41,7 +41,7 @@ Ordered by dependency and risk. Each milestone is a usable slice of the complete
   - *Exit outcome:* Migrations apply with RLS enforced; the daemon runs detached as one instance per workspace, maintains Realtime with reconnect and REST fallback, dedups/acks/heartbeats correctly, and serves the token-authenticated `127.0.0.1` long-poll API, all verified by tests.
   - *Unlocks:* M2 extension integration and M3 PWA data layer against a real DB and daemon.
 
-- [ ] **M2 — OMP bridge**
+- [x] **M2 — OMP bridge** (exit met with limitations — see Sprint 3 outcomes)
   - *Objective:* TypeScript extension + skill: `session_start` ensure/register, `tc_*` tools (including blocking `tc_ask`, task done/block, inbox/ack), lifecycle + compaction hooks, unified `sendUserMessage` forwarding, main-session-only routing.
   - *Exit outcome:* From a live OMP session the extension ensures/registers the daemon, executes task progress via `tc_*`, blocks zero-token in `tc_ask` until answered, delivers external messages only to the main session through the single attribution path (waking an idle main session), preserves work/task/session IDs across compaction, and leaves questions on the DB after abort; verified by tests.
   - *Unlocks:* M3 end-to-end remote loop (phone ↔ Supabase ↔ daemon ↔ extension ↔ agent).
@@ -58,13 +58,13 @@ Ordered by dependency and risk. Each milestone is a usable slice of the complete
 
 ## Sprint Sequence
 
-Sprints are sliced from the milestones above. Detailed sprint plans (`docs/sprint-plans/sprint-<N>.md`, containing atomic tasks, acceptance criteria, and per-task workflow) are created at each sprint start; the Sprint 1 and Sprint 2 plans exist and are linked below.
+Sprints are sliced from the milestones above. Detailed sprint plans (`docs/sprint-plans/sprint-<N>.md`, containing atomic tasks, acceptance criteria, and per-task workflow) are created at each sprint start; the Sprint 1 and Sprint 2 plans are linked below, and the [Sprint 3 plan](sprint-plans/sprint-3.md) is closed.
 
 | Sprint | Milestone | Goal (one line) | Depends on | Observable exit criterion |
 |---|---|---|---|---|
 | [Sprint 1](sprint-plans/sprint-1.md) | M0 | Bootstrap base commit, aw-swe scope/receipt bootstrap, conventions/lint config, and spikes for all M0 mechanics | — | Each M0 mechanic proven working or recorded decision amendment; bootstrap base commit exists with conventions and lint config landed |
 | [Sprint 2](sprint-plans/sprint-2.md) | M1 | Supabase schema/migrations/RLS + Go daemon (Realtime, REST fallback, queue/dedup/ack/heartbeat, localhost token API, single-instance) | Sprint 1 | M1 exit: migrations/RLS enforced and daemon runs detached, implements all listed behaviors, verified by tests |
-| Sprint 3 | M2 | TypeScript extension + skill (session ensure/register, `tc_*` tools incl. blocking `tc_ask`, inbox/ack, lifecycle + compaction hooks, unified forwarding, main-only routing) | Sprint 2 | M2 exit: session flows pass against daemon/DB, idle main wakes, main-only routing and compaction ID retention verified |
+| [Sprint 3](sprint-plans/sprint-3.md) | M2 | TypeScript extension + skill (session ensure/register, `tc_*` tools incl. blocking `tc_ask`, inbox/ack, lifecycle + compaction hooks, unified forwarding, main-only routing) | Sprint 2 | M2 exit: session flows pass against daemon/DB, idle main wakes, main-only routing and compaction ID retention verified |
 | Sprint 4 | M3 | Phone PWA (dashboard across projects, task board, answer `tc_ask`, send inbox, workspace picker, offline/stale alerts + push) | Sprint 3 | M3 exit: owner completes progress view, answer-ask, and inbox-send flows from phone over the full Supabase ↔ daemon ↔ extension ↔ agent path |
 | Sprint 5 | M4 | Scoped token issuance/rotation, self-heal/orphan cleanup, GitHub CI gates, cross-platform packaging, install/run docs, final spec verification | Sprint 4 | M4 exit: all `docs/problem-solution.md` requirements verified, CI green with the same aw-swe/Go gates, packaged daemon and install/run docs complete |
 
@@ -79,10 +79,10 @@ Detailed sprint plan links are added here as each `docs/sprint-plans/sprint-<N>.
 
 ## Current Status
 
-- **Phase:** Sprint 2 closed (M1 exit met with R1 limitations). No CI yet; M2 not yet planned.
-- **Active sprint:** [Sprint 2](sprint-plans/sprint-2.md) (M1) — closed. T1 schema `551f10a7`, T2 daemon skeleton `37eeb4fd`, T3 realtime `a9b5a970`, T4 queue/dedup/heartbeat `61d86e04`, T5 transport `e502826d`, T6 proxy ops `e0e77955`, T7 questions/blocking wait `0d749009`, T8 fallback+migration 0003 `08aef8e3`, T9 hardening `3c7c1ff0` (each review PASS, pushed). aw-swe infra: catalog `edcfef43`, plugin multi-dir `74d6d4f1`, package-pattern `dd3dc570`, Ruff pin `6176f266`.
-- **Next step:** write the Sprint 3 plan (M2 — OMP bridge). Live-authenticated delivery remains R1-deferred until a scoped credential path exists (M4 issuance); mock/integration evidence is the current basis.
-- **Completed sprints:** Sprint 2 (M1) — closed with R1 limitations (live authenticated delivery/heartbeat/poll unproven without scoped token; see decisions 2026-12-20 M1-exit entry). Sprint 1 (M0) — closed. T1 `711cf719`, T2 `543d80da`, T3 `827e0a23` pushed. T4 proven (spawn/adopt/race/survival/long-poll). T5 proven (main/subagent discrimination + idle wake). T6 Realtime AMENDED (mechanic proven live; setup via session pooler). T7 scoped token AMENDED (grant-layer denial live; case-(d) proof waived by owner 2026-12-20). T8 PASS (review R1); checkpoint lands with the close-out commit.
+- **Phase:** Sprint 3 closed (M2 exit met with limitations). No CI yet; M3 not yet planned.
+- **Active sprint:** [Sprint 3](sprint-plans/sprint-3.md) (M2) — closed. T1 ensure/register `5ec40583`, T2 task tools `5e9f5ef5`, T3 blocking `tc_ask` `27d676b4`, T4 inbox forwarding `46a876cc`, T5 lifecycle `c39f8f98`, T6 compaction retention `63b32cab`, T7 agent skill `3fbfe9e9`, T8 regression suite `fed8bb0e` + F1 stale-lock fix `2d47bc29`, T9 integrated tier-1 smoke `b9314696` (each review PASS, pushed).
+- **Next step:** write the Sprint 4 plan (M3 — Phone PWA). Open owner decision carried: ack session-eligibility hardening (AMEND-2, accepted as workspace-boundary for now — see decisions).
+- **Completed sprints:** Sprint 3 (M2) — closed with limitations (TUI composer path covered by RPC evidence only, Unix/macOS runtime unmeasured, ack bearer-only accepted as workspace trust boundary pending owner hardening decision; see decisions 2026-12-20 M2-exit entry). Sprint 2 (M1) — closed with R1 limitations (live authenticated delivery/heartbeat/poll unproven without scoped token; see decisions 2026-12-20 M1-exit entry). Sprint 1 (M0) — closed. T1 `711cf719`, T2 `543d80da`, T3 `827e0a23` pushed. T4 proven (spawn/adopt/race/survival/long-poll). T5 proven (main/subagent discrimination + idle wake). T6 Realtime AMENDED (mechanic proven live; setup via session pooler). T7 scoped token AMENDED (grant-layer denial live; case-(d) proof waived by owner 2026-12-20). T8 PASS (review R1); checkpoint lands with the close-out commit.
 
 ## Backlog / Future Work
 
