@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#16233f" />
+    <meta
+      name="description"
+      content="Together-code — phone shell for following agent progress remotely. Shell only: sign-in and live data arrive in later steps."
+    />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <title>Together-code</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <p class="app-title">Together-code</p>
+        <nav class="app-nav" aria-label="Primary">
+          <a class="nav-link" data-route="overview" href="#/">Overview</a>
+          <a class="nav-link" data-route="settings" href="#/settings">Settings</a>
+        </nav>
+      </header>
+      <main id="view" class="app-main"></main>
+      <footer class="app-footer">
+        <p>App shell only — no sign-in, data, or agent features yet.</p>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
