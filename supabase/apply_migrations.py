@@ -196,24 +196,42 @@ def catalog_report(conn) -> int:
             f"AND tablename IN ({placeholders}) ORDER BY tablename, policyname",
             WORKSPACE_TABLES,
         )
+        # True catalog: per workspace table one daemon isolation policy
+        # (ALL) beside one owner-read policy (SELECT), both authenticated.
+        expected_policies = set()
+        for table_name in WORKSPACE_TABLES:
+            expected_policies.add(
+                (table_name, f"{table_name}_workspace_isolation", "ALL")
+            )
+            expected_policies.add((table_name, f"{table_name}_owner_read", "SELECT"))
         claim_policies = 0
         policy_roles_ok = True
         policy_tables = set()
+        actual_policies = set()
         for tablename, policyname, cmd, roles, qual, with_check in rows:
             uses_claim = "workspace_id" in (qual or "") or "workspace_id" in (with_check or "")
             claim_policies += int(uses_claim)
             policy_tables.add(tablename)
-            if list(roles) != ["authenticated"] or cmd != "ALL":
+            actual_policies.add((tablename, policyname, cmd))
+            if (
+                list(roles) != ["authenticated"]
+                or (tablename, policyname, cmd) not in expected_policies
+            ):
                 policy_roles_ok = False
             log(
                 f"policy table={tablename} name={policyname} cmd={cmd} "
                 f"roles={','.join(roles)} uses_workspace_claim={str(uses_claim).lower()}"
             )
+        # Identity (named set) plus semantics: every expected policy must
+        # actually reference the workspace claim, not merely carry the
+        # right name/cmd -- a correctly named policy defined with
+        # `using (true)` must fail the catalog.
         policy_roles_ok = (
             policy_roles_ok
-            and len(rows) == len(WORKSPACE_TABLES)
+            and len(rows) == len(expected_policies)
+            and actual_policies == expected_policies
             and policy_tables == set(WORKSPACE_TABLES)
-            and claim_policies == len(WORKSPACE_TABLES)
+            and claim_policies == len(expected_policies)
         )
         log(f"policies_count={len(rows)} policies_using_workspace_claim={claim_policies}")
         log(f"policy_roles_exact_authenticated={str(policy_roles_ok).lower()}")

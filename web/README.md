@@ -156,6 +156,44 @@ The board only ever runs read-only selects (`plans`, `tasks`,
 and it refetches only on selection change, sign-in, or the Refresh /
 Retry buttons — there is no polling.
 
+## Questions
+
+Below the agent list, the Overview also shows the selected workspace's
+pending questions (`questions` rows still `pending`, for the selected
+workspace only). Each row shows the prompt as plain text, the asking
+agent and session when recorded, the created time, and its deadline
+state. Prompts and stored answers always render as text, never markup.
+
+Answering a question works as follows:
+
+- Type in the labelled answer box (character count shown against the
+  4000-character limit, judged after trimming — the same rule the server
+  enforces) and choose **Send answer**. Blank or over-long answers are
+  rejected in the browser without contacting the server.
+- The submit button is disabled while a submission is in flight, so a
+  double tap cannot send twice from this client.
+- The answer is committed only through the server-side
+  `owner_answer_question` operation — the phone never updates the
+  `questions` table directly. That operation atomically moves the row
+  from `pending` to `answered` with your trimmed answer, so exactly one
+  answer can ever be recorded for a question: a later submission (from
+  another window or device) cannot overwrite the stored one.
+- If the operation errors or its result is uncertain (for example the
+  connection dropped), the app reads the question back before deciding:
+  a stored answer matching what you sent shows as your recorded answer;
+  a different stored answer shows an "Already answered" view with that
+  text; a still-pending row shows a retryable error and keeps your draft.
+
+Expiry: when a pending question's `timeout_at` deadline has passed
+(compared against the current time), the row is labelled **Expired**
+and offers no answer form. This is a display/actionability label only —
+the stored status is never rewritten to `timed_out` by the phone, no
+waiter is implied, and the server operation likewise refuses answers
+after the deadline. A question with no deadline shows "No deadline" and
+stays answerable; a future deadline shows the deadline and the time
+remaining. Switching workspace or signing out drops any in-flight
+submission result for the previous selection/identity.
+
 ## Service worker and cache scope
 
 `public/sw.js` is served from the site root in production builds and

@@ -1,5 +1,6 @@
 import { createBoardStore, type BoardClientLike } from "./board";
 import { readPublicConfig } from "./config";
+import { createQuestionsStore, type QuestionsClientLike } from "./questions";
 import { ROUTES, routeFromHash } from "./router";
 import { createSessionManager, type SessionSnapshot } from "./session";
 import { createBrowserClient } from "./supabase-client";
@@ -41,6 +42,10 @@ const boardStore = createBoardStore({
   client: client as unknown as BoardClientLike | null,
   guard: manager,
 });
+const questionsStore = createQuestionsStore({
+  client: client as unknown as QuestionsClientLike | null,
+  guard: manager,
+});
 
 function renderAuthArea(snapshot: SessionSnapshot): void {
   authArea.replaceChildren();
@@ -71,6 +76,20 @@ function renderAuthArea(snapshot: SessionSnapshot): void {
 }
 
 function render(): void {
+  // A repaint (including the 5s tick) replaces the whole view; remember a
+  // focused answer textarea so typing is not interrupted by the repaint.
+  // Drafts live in the questions store, so the restored field keeps its
+  // text and caret position.
+  const activeElement = document.activeElement;
+  const focusQuestionId =
+    activeElement instanceof HTMLTextAreaElement &&
+    activeElement.classList.contains("question-answer-input")
+      ? activeElement.dataset.questionId
+      : undefined;
+  const focusStart =
+    focusQuestionId !== undefined ? activeElement instanceof HTMLTextAreaElement ? activeElement.selectionStart : null : null;
+  const focusEnd =
+    focusQuestionId !== undefined ? activeElement instanceof HTMLTextAreaElement ? activeElement.selectionEnd : null : null;
   const snapshot = manager.getSnapshot();
   const state = snapshot.state;
   renderAuthArea(snapshot);
@@ -117,6 +136,10 @@ function render(): void {
               board: boardStore.getSnapshot().view,
               boardState: boardStore.getSnapshot().state,
               boardError: boardStore.getSnapshot().error,
+              questions: questionsStore.getSnapshot().questions,
+              questionSubmitById: questionsStore.getSnapshot().submitById,
+              questionsState: questionsStore.getSnapshot().state,
+              questionsError: questionsStore.getSnapshot().error,
               nowMs: Date.now(),
             },
             {
@@ -129,9 +152,34 @@ function render(): void {
               onRefreshBoard: () => {
                 boardStore.retry();
               },
+              onRefreshQuestions: () => {
+                questionsStore.retry();
+              },
+              onQuestionDraftChange: (questionId, draft) => {
+                questionsStore.updateDraft(questionId, draft);
+              },
+              onSubmitQuestion: (questionId, answer) => {
+                void questionsStore.submitAnswer(questionId, answer);
+              },
             },
           ),
     );
+  }
+
+  if (focusQuestionId !== undefined) {
+    const restored = viewRoot.querySelector<HTMLTextAreaElement>(
+      `textarea.question-answer-input[data-question-id="${focusQuestionId}"]`,
+    );
+    if (restored !== null) {
+      restored.focus();
+      if (focusStart !== null && focusEnd !== null) {
+        try {
+          restored.setSelectionRange(focusStart, focusEnd);
+        } catch {
+          // Caret restore is best-effort; the draft text is already kept.
+        }
+      }
+    }
   }
 
   const route = routeFromHash(window.location.hash);
@@ -182,8 +230,10 @@ manager.subscribe(render);
 // before the render listener for the same reason as the store sync above.
 workspaceStore.subscribe((snapshot) => {
   boardStore.syncSelection(snapshot.selection?.id ?? null);
+  questionsStore.syncSelection(snapshot.selection?.id ?? null);
 });
 boardStore.subscribe(render);
+questionsStore.subscribe(render);
 workspaceStore.subscribe(render);
 window.addEventListener("hashchange", render);
 // Ages/labels recompute locally every tick; heartbeats are NOT refetched.

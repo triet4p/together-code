@@ -16,6 +16,14 @@ import {
   type AgentHealthRow,
   type AgentsLoadState,
 } from "./workspaces";
+import {
+  MAX_ANSWER_CHARS,
+  deadlineInfo,
+  isQuestionExpired,
+  type QuestionRow,
+  type QuestionSubmitState,
+  type QuestionsLoadState,
+} from "./questions";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tagName: K,
@@ -43,6 +51,9 @@ export interface OverviewHandlers {
   onSelectWorkspace(workspaceId: string): void;
   onRetryAgents(): void;
   onRefreshBoard(): void;
+  onRefreshQuestions(): void;
+  onQuestionDraftChange(questionId: number, draft: string): void;
+  onSubmitQuestion(questionId: number, answer: string): void;
 }
 
 export interface OverviewModel {
@@ -54,6 +65,10 @@ export interface OverviewModel {
   board: BoardView | null;
   boardState: BoardLoadState;
   boardError: string | null;
+  questions: readonly QuestionRow[];
+  questionSubmitById: Readonly<Record<number, QuestionSubmitState>>;
+  questionsState: QuestionsLoadState;
+  questionsError: string | null;
   nowMs: number;
 }
 
@@ -271,6 +286,171 @@ function boardSectionView(model: OverviewModel, handlers: OverviewHandlers): HTM
   return section;
 }
 
+function answerCountText(raw: string): string {
+  return `${raw.trim().length} / ${MAX_ANSWER_CHARS} characters`;
+}
+
+function questionRowView(
+  model: OverviewModel,
+  handlers: OverviewHandlers,
+  question: QuestionRow,
+): HTMLElement {
+  const submitState: QuestionSubmitState | undefined = model.questionSubmitById[question.id];
+  const outcomeKind = submitState?.outcomeKind ?? "none";
+  const expired = outcomeKind === "none" && isQuestionExpired(question, model.nowMs);
+  const deadline = deadlineInfo(question, model.nowMs);
+
+  const row = element("li", "question-row");
+  row.dataset.questionId = String(question.id);
+  // Once an outcome is recorded the row is answered, even though the
+  // fetched list row still carries its stale `pending` status.
+  row.dataset.status = outcomeKind === "none" ? question.status : "answered";
+  row.dataset.expired = expired ? "true" : "false";
+
+  // Prompt text is always rendered as text content, never markup.
+  row.append(element("p", "question-prompt", question.prompt));
+
+  const meta = element("div", "question-meta");
+  meta.append(element("span", "question-asking", `Asked by ${question.askingAgentId ?? "—"}`));
+  meta.append(element("span", "question-session", `Session ${question.sessionId ?? "—"}`));
+  const created = element("span", "question-created");
+  created.append(element("span", "", "Created "));
+  created.append(timeElement("", question.createdAt));
+  meta.append(created);
+  const badgeClass = expired
+    ? "question-deadline question-deadline-expired"
+    : "question-deadline";
+  const badgeText =
+    outcomeKind !== "none"
+      ? "Answered"
+      : expired
+        ? "Expired"
+        : question.status === "pending"
+          ? "Pending"
+          : question.status;
+  const badge = element("span", badgeClass, badgeText);
+  badge.dataset.deadline = deadline.label;
+  meta.append(badge);
+  meta.append(element("span", "question-deadline-label", deadline.label));
+  row.append(meta);
+
+  if (outcomeKind === "answered-mine") {
+    const outcome = element("div", "question-outcome question-outcome-mine");
+    outcome.append(element("p", "view-text question-outcome-label", "Your answer was recorded."));
+    outcome.append(element("p", "question-outcome-answer", submitState?.outcomeAnswer ?? ""));
+    row.append(outcome);
+    return row;
+  }
+  if (outcomeKind === "answered-conflict") {
+    const outcome = element("div", "question-outcome question-outcome-conflict");
+    outcome.append(element("p", "view-text question-outcome-label", "Already answered."));
+    outcome.append(
+      element("p", "view-text question-outcome-note", "This question already has a recorded answer; yours was not saved."),
+    );
+    outcome.append(element("p", "question-outcome-answer", submitState?.outcomeAnswer ?? ""));
+    row.append(outcome);
+    return row;
+  }
+
+  if (expired) {
+    row.append(
+      element(
+        "p",
+        "view-text question-expired-note",
+        "This question has expired and can no longer be answered.",
+      ),
+    );
+    return row;
+  }
+
+  const submitting = submitState?.submitting ?? false;
+  const form = element("form", "question-answer-form");
+  const label = element("label", "question-answer-label", "Your answer");
+  const inputId = `question-answer-${question.id}`;
+  label.htmlFor = inputId;
+  const countId = `question-count-${question.id}`;
+  const textarea = element("textarea", "question-answer-input auth-input");
+  textarea.id = inputId;
+  textarea.dataset.questionId = String(question.id);
+  textarea.rows = 4;
+  textarea.value = submitState?.draft ?? "";
+  textarea.disabled = submitting;
+  textarea.setAttribute("aria-describedby", countId);
+  const count = element("span", "question-count", answerCountText(textarea.value));
+  count.id = countId;
+  textarea.addEventListener("input", () => {
+    handlers.onQuestionDraftChange(question.id, textarea.value);
+    count.textContent = answerCountText(textarea.value);
+  });
+  const submitButton = element(
+    "button",
+    "auth-button question-submit",
+    submitting ? "Sending…" : "Send answer",
+  );
+  submitButton.type = "submit";
+  submitButton.disabled = submitting;
+  form.append(label, textarea, count, submitButton);
+  if (submitState?.error != null && submitState.error !== "") {
+    const alert = element("p", "auth-error question-error", submitState.error);
+    alert.setAttribute("role", "alert");
+    form.append(alert);
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (submitting) {
+      return;
+    }
+    handlers.onSubmitQuestion(question.id, textarea.value);
+  });
+  row.append(form);
+  return row;
+}
+
+function questionsSectionView(model: OverviewModel, handlers: OverviewHandlers): HTMLElement {
+  const section = element("div", "questions-section");
+  section.append(element("h2", "view-subheading", "Pending questions"));
+
+  if (model.questionsState === "loading") {
+    section.append(element("p", "view-text questions-loading", "Loading questions…"));
+    return section;
+  }
+  if (model.questionsState === "error") {
+    const alert = element(
+      "p",
+      "auth-error questions-error",
+      `Could not load questions: ${model.questionsError ?? "unknown error"}`,
+    );
+    alert.setAttribute("role", "alert");
+    section.append(alert);
+    const retry = element("button", "auth-button auth-button-secondary questions-retry", "Retry");
+    retry.type = "button";
+    retry.addEventListener("click", () => {
+      handlers.onRefreshQuestions();
+    });
+    section.append(retry);
+    return section;
+  }
+
+  const refresh = element("button", "auth-button auth-button-secondary questions-refresh", "Refresh");
+  refresh.type = "button";
+  refresh.addEventListener("click", () => {
+    handlers.onRefreshQuestions();
+  });
+  section.append(refresh);
+
+  if (model.questions.length === 0) {
+    section.append(element("p", "view-text questions-empty", "No pending questions."));
+    return section;
+  }
+
+  const list = element("ul", "question-list");
+  for (const question of model.questions) {
+    list.append(questionRowView(model, handlers, question));
+  }
+  section.append(list);
+  return section;
+}
+
 // Protected content. Rendered only in the signed-in state, with the
 // selection already resolved against the visible workspaces by the store.
 export function overviewView(model: OverviewModel, handlers: OverviewHandlers): HTMLElement {
@@ -373,6 +553,7 @@ export function overviewView(model: OverviewModel, handlers: OverviewHandlers): 
     agentsSection.append(list);
   }
   view.append(agentsSection);
+  view.append(questionsSectionView(model, handlers));
   view.append(boardSectionView(model, handlers));
   return view;
 }

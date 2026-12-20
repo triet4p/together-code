@@ -74,10 +74,10 @@ begin
      where t1.workspace_id = 'owner-check-b' and t1.title = 'task B1'
        and t2.workspace_id = 'owner-check-b' and t2.title = 'task B2';
 
-    insert into public.questions (workspace_id, asking_agent_id, prompt) values
-        ('owner-check-a', 'main', 'question A pending'),
-        ('owner-check-b', 'main', 'question B pending'),
-        ('owner-check-c', 'main', 'question C pending');
+    insert into public.questions (workspace_id, asking_agent_id, prompt, timeout_at) values
+        ('owner-check-a', 'main', 'question A pending', null),
+        ('owner-check-b', 'main', 'question B pending', now() - interval '1 hour'),
+        ('owner-check-c', 'main', 'question C pending', null);
 
     insert into public.inbox (workspace_id, target_agent_id, message, dedup_key) values
         ('owner-check-a', 'main', 'message A', 'owner-check-a-key'),
@@ -95,8 +95,10 @@ begin
 
     insert into fixture_ids (k, v)
     select 'q_' || workspace_id, id from public.questions
+     where workspace_id in ('owner-check-a', 'owner-check-b', 'owner-check-c')
     union all
-    select 'inbox_' || workspace_id, id from public.inbox;
+    select 'inbox_' || workspace_id, id from public.inbox
+     where workspace_id in ('owner-check-a', 'owner-check-b', 'owner-check-c');
 end;
 $$;
 
@@ -299,6 +301,22 @@ begin
         raise exception 'tier3 failed: 4001-char answer succeeded';
     exception when invalid_parameter_value then null;
     end;
+
+    -- Deadline guard: question B's deadline is in the past, so a valid
+    -- answer is refused with the same generic message and the row stays
+    -- pending (never relabelled, never answered late).
+    begin
+        perform public.owner_answer_question('owner-check-b', q_b, 'late answer');
+        raise exception 'tier3 failed: expired-deadline answer succeeded';
+    exception when insufficient_privilege then
+        if sqlerrm <> 'operation not permitted for this workspace' then
+            raise exception 'tier3 failed: expired answer message not generic: %', sqlerrm;
+        end if;
+    end;
+    select status into st from public.questions where id = q_b;
+    if st <> 'pending' then
+        raise exception 'tier3 failed: expired answer changed status to %', st;
+    end if;
 
     -- Guarded enqueue: dedup returns the existing id; foreign raises generic.
     enq1 := public.owner_enqueue_inbox('owner-check-b', 'hello B', 'owner-check-b-new', 'main');

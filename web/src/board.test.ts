@@ -533,6 +533,10 @@ function overviewModel(overrides: Partial<OverviewModel> = {}): OverviewModel {
     board: null,
     boardState: "loaded",
     boardError: null,
+    questions: [],
+    questionSubmitById: {},
+    questionsState: "loaded",
+    questionsError: null,
     nowMs: Date.parse(T3),
     ...overrides,
   };
@@ -543,6 +547,9 @@ function overviewHandlers() {
     onSelectWorkspace: vi.fn(),
     onRetryAgents: vi.fn(),
     onRefreshBoard: vi.fn(),
+    onRefreshQuestions: vi.fn(),
+    onQuestionDraftChange: vi.fn(),
+    onSubmitQuestion: vi.fn(),
   };
 }
 
