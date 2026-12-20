@@ -1,0 +1,19 @@
+{
+  "name": "together-code-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OMP extension bridge to the per-workspace Together-code daemon",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}
