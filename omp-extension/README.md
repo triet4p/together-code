@@ -307,6 +307,20 @@ task-id defaulting, and the hard prohibitions. A unit test
 (`test/unit/skill-content.test.ts`) pins the skill to the registered
 tool names so the guidance cannot silently drift from the tool surface.
 
+## Integrated smoke (live, tier 1)
+
+`test/smoke/` holds a reusable driver that runs the whole bridge
+matrix against real OMP RPC sessions and the real daemon under the
+scoped credential: cold spawn/adopt/`/new`, skill-guided `tc_task_done`,
+the `tc_ask` zero-model hold, abort, post-compaction omitted-id
+targeting, idle wake without a prompt (with a live subagent excluded),
+and lifecycle — with transcript-correlated assertions, redacted JSONL
+traces, and full cleanup proof. It is separate from the gates below
+and never part of `npm test`. Preconditions (installed `omp`, built
+daemon binary, credential files by name, free daemon port), the run
+command (`npm run smoke`), outputs, and cleanup scope are documented
+in [`test/smoke/README.md`](test/smoke/README.md).
+
 ## Checks
 
 ```bash

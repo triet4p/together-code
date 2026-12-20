@@ -38,7 +38,7 @@ import {
 import { TcAsk } from "./src/tools/ask.js";
 import { registerTcTools } from "./src/tools/register.js";
 import { TcTools } from "./src/tools/service.js";
-import type { ExtensionAPILike } from "./src/types.js";
+import type { ExtensionAPILike, ExtensionContextLike } from "./src/types.js";
 
 /** One session's bridge state, keyed by its OMP session id. */
 export interface SessionRecord {
@@ -83,9 +83,12 @@ export async function ensureSessionRegistration(
 }
 
 export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
-  // This factory invocation is bound by OMP to one session (fresh pi
-  // per session), so `own` always names the owning session's record
-  // even though the module-level map is shared with child sessions.
+  // This factory invocation is bound by OMP to one session lineage
+  // (fresh pi per session; the factory is not re-invoked on an
+  // in-process session switch — `session_switch` rebinds `own` to
+  // the new session's record instead). The module-level map is
+  // shared with child sessions, so `own` always names THIS lineage's
+  // current record even though other sessions coexist in the map.
   const own: { record: SessionRecord | null } = { record: null };
   const ownBinding = (): SessionBinding => {
     if (own.record === null) {
@@ -154,7 +157,17 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
     const record = ownRecordFor(ctx.sessionManager.getSessionId());
     if (record !== null) handleCompactionStatus(record.coordination, event, defaultLogger);
   });
-  pi.on("session_start", async (_event, ctx) => {
+  // Bind/start work is serialized per factory invocation: a rapid
+  // start+switch sequence settles binds in event order and only the
+  // final session stays live.
+  let bindChain: Promise<void> = Promise.resolve();
+  const enqueueBind = (run: () => Promise<void>): Promise<void> => {
+    const next = bindChain.then(run, run);
+    bindChain = next.catch(() => undefined);
+    return next;
+  };
+
+  const bindCurrentSession = async (ctx: ExtensionContextLike): Promise<void> => {
     const sessionId = ctx.sessionManager.getSessionId();
     try {
       const binding = await handleSessionStart(ctx, { logger: defaultLogger });
@@ -283,7 +296,82 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
         });
       }
     }
+  };
+
+  const handleSessionSwitch = async (
+    event: { reason?: string },
+    ctx: ExtensionContextLike,
+  ): Promise<void> => {
+    const targetId = ctx.sessionManager.getSessionId();
+    const existing = sessions.get(targetId);
+    if (own.record?.sessionId === targetId) {
+      defaultLogger("session_switch ignored: target is already the bound session", {
+        session_id: targetId,
+        reason: event.reason ?? null,
+      });
+      return;
+    }
+    if (existing !== undefined && existing !== own.record) {
+      // Another factory invocation already bound this session (e.g. a
+      // cross-session event delivery); never steal its record.
+      defaultLogger("session_switch ignored: target session already bound elsewhere", {
+        session_id: targetId,
+        reason: event.reason ?? null,
+      });
+      return;
+    }
+    if (ctx.sessionManager.getSessionId() !== targetId) {
+      // A later switch superseded this one before the bind ran; the
+      // queued handler for the final session performs the bind.
+      defaultLogger("session_switch superseded before bind; skipping intermediate session", {
+        session_id: targetId,
+        reason: event.reason ?? null,
+      });
+      return;
+    }
+    const old = own.record;
+    defaultLogger("session_switch observed; rebinding to new session", {
+      from_session_id: old?.sessionId ?? null,
+      session_id: targetId,
+      reason: event.reason ?? null,
+    });
+    await bindCurrentSession(ctx);
+    if (old === null || old.sessionId === targetId) return;
+    if (sessions.get(old.sessionId) !== old) return;
+    // The departed session gets no further beats/forwards. When the
+    // new session is main, bindCurrentSession's supersession pass
+    // already drained it (handles nulled, offline written); for other
+    // kind transitions drain it here, under the same lifecycle
+    // teardown budget discipline. Either way the stale record leaves
+    // the map so identity rechecks fail at once.
+    const alreadyDrained = old.lifecycle === null && old.job === null;
+    sessions.delete(old.sessionId);
+    await teardownSessionLifecycle({
+      sessionId: old.sessionId,
+      agentId: old.binding.agentId(),
+      lifecycle: old.lifecycle,
+      inboxJob: old.job,
+      transport: old.binding.cachedClient(),
+      sendOffline: !alreadyDrained,
+      logger: defaultLogger,
+    });
+  };
+
+  pi.on("session_start", async (_event, ctx) =>
+    enqueueBind(() => bindCurrentSession(ctx)),
+  );
+  // Ordering only: `session_before_switch` is cancelable and the
+  // switch may still be vetoed, so nothing is torn down or bound
+  // here; `session_switch` (already committed) performs the rebind.
+  pi.on("session_before_switch", (event, ctx) => {
+    defaultLogger("session_before_switch observed; awaiting committed switch", {
+      session_id: ctx.sessionManager.getSessionId(),
+      reason: event.reason ?? null,
+    });
   });
+  pi.on("session_switch", async (event, ctx) =>
+    enqueueBind(() => handleSessionSwitch(event, ctx)),
+  );
   pi.on("session_shutdown", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     const record = sessions.get(sessionId);

@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": false,
+    "sourceMap": false,
+    "outDir": "../../../.tmp/t9-smoke-build/test/smoke",
+    "rootDir": "."
+  },
+  "include": ["*.ts"]
+}

@@ -154,6 +154,41 @@ export type SessionBeforeCompactHandler = (
   ctx: ExtensionContextLike,
 ) => Promise<void> | void;
 
+/**
+ * `session_before_switch` event (installed 19.8.3 payload). Cancelable
+ * pre-event: a handler may return `{cancel: true}` to veto the switch.
+ * This extension never vetoes and never tears down here — the switch
+ * may still be cancelled by another handler, so all rebinding waits
+ * for `session_switch`.
+ */
+export interface SessionBeforeSwitchEventLike {
+  type: "session_before_switch";
+  reason?: string;
+}
+
+/**
+ * `session_switch` event (installed 19.8.3 payload). Emitted instead
+ * of `session_start` when the host switches to another session in the
+ * same process (RPC `new_session`, `/new`, resume, fork): the factory
+ * is NOT re-invoked and handlers receive the NEW session's context.
+ * `previousSessionFile` names the departed session's transcript file.
+ */
+export interface SessionSwitchEventLike {
+  type: "session_switch";
+  reason?: string;
+  previousSessionFile?: string;
+}
+
+export type SessionBeforeSwitchHandler = (
+  event: SessionBeforeSwitchEventLike,
+  ctx: ExtensionContextLike,
+) => Promise<void> | void;
+
+export type SessionSwitchHandler = (
+  event: SessionSwitchEventLike,
+  ctx: ExtensionContextLike,
+) => Promise<void> | void;
+
 /** `auto_compaction_start` event (installed 19.8.3 payload). */
 export interface AutoCompactionStartEventLike {
   type: "auto_compaction_start";
@@ -199,6 +234,8 @@ export type CompactionStatusHandler<E = unknown> = (
 export interface ExtensionAPILike {
   on(event: "session_start", handler: SessionStartHandler): void;
   on(event: "session_shutdown", handler: SessionShutdownHandler): void;
+  on(event: "session_before_switch", handler: SessionBeforeSwitchHandler): void;
+  on(event: "session_switch", handler: SessionSwitchHandler): void;
   on(event: "session_before_compact", handler: SessionBeforeCompactHandler): void;
   on(event: "auto_compaction_start", handler: CompactionStatusHandler<AutoCompactionStartEventLike>): void;
   on(event: "auto_compaction_end", handler: CompactionStatusHandler<AutoCompactionEndEventLike>): void;

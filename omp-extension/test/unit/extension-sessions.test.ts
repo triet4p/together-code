@@ -228,3 +228,194 @@ describe("per-session records across main/child lifecycles", () => {
     expect(getSessionRecord("sess-sup-b")).toBeNull();
   }, 30_000);
 });
+
+/** Mutable-id/kind ctx: one live pi whose session switches in-process. */
+function mutableCtx(workspace: string, kind: string, sessionId: string) {
+  const state = { kind, sessionId };
+  const ctx: ExtensionContextLike = {
+    cwd: workspace,
+    agent: { kind },
+    sessionManager: { getSessionId: () => state.sessionId },
+    ui: { notify: () => undefined },
+  };
+  return {
+    ctx,
+    setSession(id: string, nextKind?: string): void {
+      state.sessionId = id;
+      if (nextKind !== undefined) {
+        state.kind = nextKind;
+        ctx.agent = { kind: nextKind };
+      }
+    },
+  };
+}
+
+async function switchSession(
+  fake: FakePi,
+  ctx: ExtensionContextLike,
+  reason = "new",
+): Promise<void> {
+  const handler = fake.handlers.get("session_switch");
+  if (handler === undefined) throw new Error("no session_switch handler registered");
+  await handler({ type: "session_switch", reason }, ctx);
+}
+
+describe("session_switch rebinding (in-process switch, no factory re-invoke)", () => {
+  it("main A -> switch main B: A drained+offline, B registered/beating/polling, tools bind B", async () => {
+    const dir = await freshWorkspace();
+    daemon = await startFakeDaemon(dir, { pollDelayMs: 10 });
+    const main = fakePi();
+    extension(main.pi, { heartbeatIntervalMs: 50 });
+    const live = mutableCtx(dir, "main", "sess-sw-a");
+    await startSession(main, live.ctx);
+    expect(getSessionRecord("sess-sw-a")?.job).not.toBeNull();
+    const aDone = getSessionRecord("sess-sw-a")!.job!.done;
+
+    daemon.enqueuePollBatch([inboxEnv(1, "sw1", "for A", "sess-sw-a")]);
+    await vi.waitFor(() => expect(main.sent.map((s) => s.text)).toContain("for A"), {
+      timeout: 5_000,
+      interval: 10,
+    });
+
+    // Host switches this same pi to a new main session (no new factory).
+    live.setSession("sess-sw-b");
+    await switchSession(main, live.ctx);
+
+    expect(getSessionRecord("sess-sw-b")?.binding.role).toBe("main");
+    expect(getSessionRecord("sess-sw-b")?.job).not.toBeNull();
+    expect(getSessionRecord("sess-sw-a")).toBeNull();
+    await aDone;
+    // B registered under the NEW id; A recorded offline.
+    expect(
+      (daemon.calls.agentBodies as Array<Record<string, unknown>>).some(
+        (b) => b["session_id"] === "sess-sw-b",
+      ),
+    ).toBe(true);
+    expect(
+      (daemon.calls.shutdownBodies as Array<Record<string, unknown>>).some(
+        (b) => b["session_id"] === "sess-sw-a" && b["status"] === "offline",
+      ),
+    ).toBe(true);
+    // B beats its own row.
+    await vi.waitFor(
+      () =>
+        expect(
+          (daemon!.calls.heartbeatBodies as Array<Record<string, unknown>>).some(
+            (b) => b["session_id"] === "sess-sw-b",
+          ),
+        ).toBe(true),
+      { timeout: 5_000, interval: 10 },
+    );
+    // B's inbox job polls as B, forwards, and A never polls again.
+    await delay(50);
+    const aPollsAtStop = pollCountFor("sess-sw-a");
+    daemon.enqueuePollBatch([inboxEnv(2, "sw2", "for B", "sess-sw-b")]);
+    await vi.waitFor(() => expect(main.sent.map((s) => s.text)).toContain("for B"), {
+      timeout: 5_000,
+      interval: 10,
+    });
+    await tickTurns();
+    expect(pollCountFor("sess-sw-a")).toBe(aPollsAtStop);
+    expect(pollCountFor("sess-sw-b")).toBeGreaterThan(0);
+
+    // Tools resolve the NEW session's binding.
+    const listTool = main.tools.get("tc_task_list");
+    const result = await listTool!.execute("call-sw", {});
+    expect(JSON.stringify(result)).toContain('"tasks":[]');
+
+    await shutdownSession(main, live.ctx);
+    expect(getSessionRecord("sess-sw-b")).toBeNull();
+  }, 30_000);
+
+  it("switch main -> subagent kind: B beats own row, starts no inbox job, A offline", async () => {
+    const dir = await freshWorkspace();
+    daemon = await startFakeDaemon(dir, { pollDelayMs: 10 });
+    const main = fakePi();
+    extension(main.pi, { heartbeatIntervalMs: 50 });
+    const live = mutableCtx(dir, "main", "sess-sw2-a");
+    await startSession(main, live.ctx);
+    expect(getSessionRecord("sess-sw2-a")?.job).not.toBeNull();
+
+    live.setSession("sess-sw2-b", "sub");
+    await switchSession(main, live.ctx);
+
+    const recordB = getSessionRecord("sess-sw2-b");
+    expect(recordB?.binding.role).toBe("subagent");
+    expect(recordB?.job).toBeNull();
+    expect(getSessionRecord("sess-sw2-a")).toBeNull();
+    expect(
+      (daemon.calls.shutdownBodies as Array<Record<string, unknown>>).some(
+        (b) => b["session_id"] === "sess-sw2-a" && b["status"] === "offline",
+      ),
+    ).toBe(true);
+    await vi.waitFor(
+      () =>
+        expect(
+          (daemon!.calls.heartbeatBodies as Array<Record<string, unknown>>).some(
+            (b) => b["session_id"] === "sess-sw2-b",
+          ),
+        ).toBe(true),
+      { timeout: 5_000, interval: 10 },
+    );
+    await delay(80);
+    expect(pollCountFor("sess-sw2-b")).toBe(0);
+
+    await shutdownSession(main, live.ctx);
+    expect(getSessionRecord("sess-sw2-b")).toBeNull();
+  }, 30_000);
+
+  it("rapid double switch settles on the final session only", async () => {
+    const dir = await freshWorkspace();
+    daemon = await startFakeDaemon(dir, { pollDelayMs: 10 });
+    const main = fakePi();
+    const live = mutableCtx(dir, "main", "sess-sw3-a");
+    extension(main.pi);
+    await startSession(main, live.ctx);
+
+    const handler = main.handlers.get("session_switch");
+    expect(handler).toBeDefined();
+    live.setSession("sess-sw3-b");
+    const first = handler!({}, live.ctx);
+    live.setSession("sess-sw3-c");
+    const second = handler!({}, live.ctx);
+    await Promise.all([first, second]);
+
+    expect(getSessionRecord("sess-sw3-c")?.binding.role).toBe("main");
+    expect(getSessionRecord("sess-sw3-c")?.job).not.toBeNull();
+    expect(getSessionRecord("sess-sw3-a")).toBeNull();
+    expect(getSessionRecord("sess-sw3-b")).toBeNull();
+
+    await shutdownSession(main, live.ctx);
+  }, 30_000);
+
+  it("switch events that change nothing are honest no-ops", async () => {
+    const dir = await freshWorkspace();
+    daemon = await startFakeDaemon(dir, { pollDelayMs: 10 });
+    const main = fakePi();
+    const live = mutableCtx(dir, "main", "sess-sw4-a");
+    extension(main.pi);
+    await startSession(main, live.ctx);
+    const registersAtStart = daemon.calls.agentRegister;
+
+    // Switch to the already-bound session: no re-register.
+    await switchSession(main, live.ctx);
+    expect(daemon.calls.agentRegister).toBe(registersAtStart);
+    expect(getSessionRecord("sess-sw4-a")).not.toBeNull();
+
+    // Switch naming a session another factory already bound: no steal.
+    const other = fakePi();
+    extension(other.pi);
+    const otherCtx = fakeCtx(dir, "main", "sess-sw4-b");
+    await startSession(other, otherCtx);
+    const registersBeforeForeign = daemon.calls.agentRegister;
+    live.setSession("sess-sw4-b");
+    await switchSession(main, live.ctx);
+    expect(daemon.calls.agentRegister).toBe(registersBeforeForeign);
+    expect(getSessionRecord("sess-sw4-b")?.binding.role).toBe("main");
+    expect(getSessionRecord("sess-sw4-a")).not.toBeNull();
+
+    live.setSession("sess-sw4-a");
+    await shutdownSession(main, live.ctx);
+    await shutdownSession(other, otherCtx);
+  }, 30_000);
+});
