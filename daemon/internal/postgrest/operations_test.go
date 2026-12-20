@@ -199,3 +199,58 @@ func TestRegisterAgentReturningAndPatchAgentNotFound(t *testing.T) {
 		t.Fatalf("calls = %d, want 2", calls)
 	}
 }
+
+func TestInsertQuestionTimeoutAtPreservesSubSecondPrecision(t *testing.T) {
+	want := time.Date(2026, 12, 20, 10, 0, 0, 123456789, time.UTC)
+	var got captured
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.method, got.path, got.header = r.Method, r.URL.Path, r.Header.Clone()
+		got.body, _ = io.ReadAll(r.Body)
+		var in map[string]any
+		_ = json.Unmarshal(got.body, &in)
+		stored, _ := in["timeout_at"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":7,"workspace_id":"ws-1","prompt":"Deploy?","status":"pending","answer":null,"timeout_at":` +
+			quoteJSON(stored) + `,"answered_at":null,"created_at":"2026-12-20T09:59:00Z","updated_at":"2026-12-20T09:59:00Z"}]`))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv.URL, false, nil)
+	row, err := c.InsertQuestion(context.Background(), QuestionInsert{
+		WorkspaceID: "ws-1", Prompt: "Deploy?", TimeoutAt: &want,
+	})
+	if err != nil {
+		t.Fatalf("InsertQuestion: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(got.body, &body); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if body["timeout_at"] != "2026-12-20T10:00:00.123456789Z" {
+		t.Fatalf("timeout_at = %v, want sub-second precision preserved", body["timeout_at"])
+	}
+	if row.TimeoutAt == nil || !row.TimeoutAt.Equal(want) {
+		t.Fatalf("returned timeout_at = %v, want %v", row.TimeoutAt, want)
+	}
+}
+
+func TestQuestionRowTimeoutAtParsesStoredFormats(t *testing.T) {
+	for _, stored := range []string{
+		"2026-12-20T10:01:00Z",                // whole-second format stored before the precision fix
+		"2026-12-20T10:01:00.5Z",              // sub-second format stored after it
+		"2026-12-20T10:01:00.123456789+02:00", // offset form
+	} {
+		var row QuestionRow
+		raw := []byte(`{"id":7,"timeout_at":` + quoteJSON(stored) + `}`)
+		if err := json.Unmarshal(raw, &row); err != nil {
+			t.Fatalf("stored %q: %v", stored, err)
+		}
+		if row.TimeoutAt == nil {
+			t.Fatalf("stored %q: timeout_at not decoded", stored)
+		}
+	}
+}
+
+func quoteJSON(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

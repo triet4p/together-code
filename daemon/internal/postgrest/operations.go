@@ -427,7 +427,7 @@ func (c *Client) InsertQuestion(ctx context.Context, in QuestionInsert) (Questio
 	setStr("asking_agent_id", in.AskingAgentID)
 	setStr("session_id", in.SessionID)
 	if in.TimeoutAt != nil {
-		row["timeout_at"] = in.TimeoutAt.UTC().Format(time.RFC3339)
+		row["timeout_at"] = in.TimeoutAt.UTC().Format(time.RFC3339Nano)
 	}
 	body, err := json.Marshal(row)
 	if err != nil {

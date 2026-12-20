@@ -364,6 +364,44 @@ func TestWaitTimeoutFakeClockLeavesRow(t *testing.T) {
 	assertNoDelete(t, mock)
 }
 
+func TestSubSecondStoredDeadlineFiresAtExactInstant(t *testing.T) {
+	fake := clock.NewFake(time.Date(2026, 12, 20, 10, 0, 0, 400_000_000, time.UTC))
+	st := &questionState{}
+	svc, mock := newQuestionService(t, st, fake)
+
+	timeout := int64(1_500)
+	row, err := svc.CreateQuestion(context.Background(), proxy.CreateQuestionInput{Prompt: "Precise?", TimeoutMS: &timeout})
+	if err != nil {
+		t.Fatalf("CreateQuestion: %v", err)
+	}
+	if st.timeoutAt == nil || *st.timeoutAt != "2026-12-20T10:00:01.9Z" {
+		t.Fatalf("stored timeout_at = %v, want sub-second precision", st.timeoutAt)
+	}
+	wantDeadline := time.Date(2026, 12, 20, 10, 0, 1, 900_000_000, time.UTC)
+	if row.TimeoutAt == nil || !row.TimeoutAt.Equal(wantDeadline) {
+		t.Fatalf("timeout_at = %v, want %v", row.TimeoutAt, wantDeadline)
+	}
+
+	done := startWait(svc, context.Background(), row.ID, proxy.WaitQuestionInput{})
+	waitForCond(t, "wait timer armed", func() bool { return fake.Waiters() >= 1 })
+	fake.Advance(1499 * time.Millisecond)
+	select {
+	case out := <-done:
+		t.Fatalf("wait fired before the sub-second deadline: %+v", out.res)
+	default:
+	}
+	fake.Advance(time.Millisecond)
+	select {
+	case out := <-done:
+		if out.err != nil || out.res.Status != proxy.QuestionStatusTimedOut {
+			t.Fatalf("result = %+v err=%v, want timed_out at the deadline", out.res, out.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not fire at the sub-second deadline")
+	}
+	assertNoDelete(t, mock)
+}
+
 func TestWaitPerRequestTimeoutOverridesStoredDeadline(t *testing.T) {
 	fake := clock.NewFake(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
 	st := &questionState{}

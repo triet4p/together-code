@@ -411,6 +411,34 @@ describe("uncertain-write reconciliation", () => {
     expect(fake.count("getTask")).toBe(1);
   });
 
+  it("lost response on a patch leaving blocked reports landed when read-back clears blocked fields to null", async () => {
+    const fake = new FakeTransport();
+    fake.tasks.set(
+      6,
+      makeRow(6, {
+        state: "blocked",
+        blocked_reason: "waiting on API",
+        blocked_next_action: "ping owner",
+      }),
+    );
+    fake.failUpdate = {
+      error: new DaemonHttpError(502, "update task", "upstream request failed"),
+      applyFirst: true,
+    };
+    const out = await toolsFor(fake).updateTask({
+      taskId: 6,
+      state: "ready",
+      blockedReason: "",
+      blockedNextAction: "",
+    });
+    expect(out.reconciliation).toBe("landed");
+    expect(out.task.state).toBe("ready");
+    expect(out.task.blocked_reason).toBeNull();
+    expect(out.task.blocked_next_action).toBeNull();
+    expect(fake.count("updateTask")).toBe(1);
+    expect(fake.count("getTask")).toBe(1);
+  });
+
   it("502 before the write reports not-landed via read-back, with no re-PATCH", async () => {
     const fake = new FakeTransport();
     fake.tasks.set(6, makeRow(6, { state: "in_review" }));

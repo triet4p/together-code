@@ -1,0 +1,6 @@
+{
+  "listen_addr": "127.0.0.1:18765",
+  "base_url": "http://127.0.0.1:18765",
+  "token_file": ".tmp/daemon/token",
+  "workspace_id": "11111111-2222-3333-4444-555555555555"
+}

@@ -313,8 +313,15 @@ tool names so the guidance cannot silently drift from the tool surface.
 cd omp-extension
 npm install
 npm run typecheck
-npm test
+npm run test:unit          # fast unit tier (test/unit)
+npm run test:integration   # real daemon binary + controlled upstream (test/integration)
+npm test                   # both tiers
 ```
+
+These three commands are the gates. There is deliberately no formatter
+check: the repo configures no formatter for this package, and adding one
+now would reformat unrelated files; `tsc --noEmit` plus the two test tiers
+are the pinned checks until a formatter is adopted repo-wide.
 
 Unit tests cover discovery parsing/validation, identity-mismatch rejection,
 auth-header use (fake token against a localhost daemon double), concurrent
@@ -327,3 +334,20 @@ custom-entry surface, omitted-id defaulting to the retained task,
 unbound-session emptiness, status-event isolation, session/workspace
 boundary guards) against fake transports and the localhost daemon
 double. They need no real daemon, OMP session, or cloud credential.
+
+Integration tests (`test/integration/`) run the extension client,
+launcher, tools, ask, inbox job, and lifecycle code against the real
+built daemon binary pointed at a loopback FakeUpstream double
+(`test/integration/fakeUpstream.ts`: in-memory PostgREST plus Phoenix
+Realtime). They cover daemon adoption/recovery, task progress with
+metadata-only upstream bodies, ineligible-progress rejection, the held
+`tc_ask` wait and its abort coupling, inbox forward/ack including
+ack-failure redelivery without re-forwarding, lifecycle teardown, and
+compaction retention read back through the real daemon. Contract
+fixtures with provenance live in `test/fixtures/`. The daemon binary
+is taken from `TC_TEST_DAEMON_BIN`, a prebuilt `.tmp/bin/tc-daemon`,
+or built once per run with `go build` into `.tmp/integration/bin`; when no
+binary and no go toolchain exist the suites skip with a clear message.
+No live credential, no real OMP session, and no `supabase.env` are
+needed; all ids and keys in fixtures are synthetic. Run them twice to
+confirm determinism before relying on a result.

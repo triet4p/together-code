@@ -1,0 +1,69 @@
+{
+  "health": {
+    "ok": true,
+    "pid": 4242,
+    "workspace_id": "11111111-2222-3333-4444-555555555555",
+    "status": "running",
+    "started_at": "2026-01-01T00:00:00Z",
+    "listen_addr": "127.0.0.1:18765",
+    "components": { "http": "ok" }
+  },
+  "pollWithMessage": {
+    "messages": [
+      {
+        "seq": 1,
+        "event_id": "inbox:41",
+        "kind": "inbox:insert",
+        "payload": {
+          "id": 41,
+          "workspace_id": "11111111-2222-3333-4444-555555555555",
+          "target_agent_id": null,
+          "target_session_id": "fixture-session-main",
+          "message": "fixture inbox text",
+          "dedup_key": "fixture-dedup-41",
+          "status": "pending",
+          "delivered_at": null,
+          "acked_at": null,
+          "created_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-01T00:00:00Z"
+        }
+      }
+    ],
+    "timed_out": false
+  },
+  "pollTimedOut": { "messages": [], "timed_out": true },
+  "ack": { "event_id": "inbox:41", "seq": 1, "state": "acked" },
+  "questionWaitAnswered": {
+    "question_id": 7,
+    "status": "answered",
+    "answer": "fixture answer",
+    "question": {
+      "id": 7,
+      "workspace_id": "11111111-2222-3333-4444-555555555555",
+      "asking_agent_id": "fixture-session-main",
+      "session_id": "fixture-session-main",
+      "prompt": "fixture prompt",
+      "status": "answered",
+      "answer": "fixture answer",
+      "timeout_at": null,
+      "answered_at": "2026-01-01T00:01:00Z",
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:01:00Z"
+    }
+  },
+  "taskRow": {
+    "id": 9,
+    "workspace_id": "11111111-2222-3333-4444-555555555555",
+    "plan_id": null,
+    "title": "fixture task",
+    "state": "ready",
+    "assignee_agent_id": null,
+    "blocked_reason": null,
+    "blocked_next_action": null,
+    "evidence_link": null,
+    "evidence_ref_id": "fixture-evidence-9",
+    "evidence_digest": null,
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z"
+  }
+}

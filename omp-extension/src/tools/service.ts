@@ -177,7 +177,10 @@ function trimmedOrUndefined(value: string | undefined): string | undefined {
 }
 
 function nullableEquals(actual: string | null, intended: string): boolean {
-  return intended.trim() === "" ? actual === null : actual === intended.trim();
+  // Null and "" are the same empty value here: the daemon clears
+  // blocked fields to NULL when a task leaves `blocked`, while a
+  // clearing patch carries "".
+  return intended.trim() === "" ? actual === null || actual === "" : actual === intended.trim();
 }
 
 /** Whether a read-back row carries every field the patch intended to set. */
@@ -189,8 +192,8 @@ function patchLanded(row: TaskRow, body: UpdateTaskBody): boolean {
   if (body.evidence_link !== undefined && !nullableEquals(row.evidence_link, body.evidence_link)) return false;
   if (body.evidence_ref_id !== undefined && !nullableEquals(row.evidence_ref_id, body.evidence_ref_id)) return false;
   if (body.evidence_digest !== undefined && !nullableEquals(row.evidence_digest, body.evidence_digest)) return false;
-  if (body.blocked_reason !== undefined && row.blocked_reason !== body.blocked_reason.trim()) return false;
-  if (body.blocked_next_action !== undefined && row.blocked_next_action !== body.blocked_next_action.trim()) return false;
+  if (body.blocked_reason !== undefined && !nullableEquals(row.blocked_reason, body.blocked_reason)) return false;
+  if (body.blocked_next_action !== undefined && !nullableEquals(row.blocked_next_action, body.blocked_next_action)) return false;
   return true;
 }
 
@@ -203,8 +206,8 @@ function createMatches(row: TaskRow, body: CreateTaskBody): boolean {
   if (body.evidence_link !== undefined && row.evidence_link !== body.evidence_link) return false;
   if (body.evidence_ref_id !== undefined && row.evidence_ref_id !== body.evidence_ref_id) return false;
   if (body.evidence_digest !== undefined && row.evidence_digest !== body.evidence_digest) return false;
-  if (body.blocked_reason !== undefined && row.blocked_reason !== body.blocked_reason.trim()) return false;
-  if (body.blocked_next_action !== undefined && row.blocked_next_action !== body.blocked_next_action.trim()) return false;
+  if (body.blocked_reason !== undefined && !nullableEquals(row.blocked_reason, body.blocked_reason)) return false;
+  if (body.blocked_next_action !== undefined && !nullableEquals(row.blocked_next_action, body.blocked_next_action)) return false;
   return true;
 }
 
