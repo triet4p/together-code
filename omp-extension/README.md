@@ -290,6 +290,23 @@ The launcher resolves the daemon binary in this order:
 No machine-specific paths are baked in. The spawned daemon logs to
 `<workspace>/.tmp/daemon/daemon.log`.
 
+## Agent skill
+
+The agent-facing workflow for these tools lives in the workspace skill
+`.agents/skills/together-code/SKILL.md` (repo root, not inside this
+package). OMP discovers workspace skills automatically: a session
+started in this repo lists `together-code` in its skills listing from
+the skill's frontmatter `name` and `description` — no flag, config, or
+explicit load path is needed. Verify with `omp skill list` or
+`omp render-system` (the skill appears in the `<skills>` listing;
+`--no-skills` removes it). Agents load the full text on demand via
+`skill://together-code`. The skill covers every `tc_*` tool by exact
+name, local `ask` versus main-only `tc_ask`, the subagent `tc_block`
+path, `tc_task_done` eligibility, inbox delivery, compaction
+task-id defaulting, and the hard prohibitions. A unit test
+(`test/unit/skill-content.test.ts`) pins the skill to the registered
+tool names so the guidance cannot silently drift from the tool surface.
+
 ## Checks
 
 ```bash
