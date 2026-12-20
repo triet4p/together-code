@@ -1,3 +1,4 @@
+import { createBoardStore, type BoardClientLike } from "./board";
 import { readPublicConfig } from "./config";
 import { ROUTES, routeFromHash } from "./router";
 import { createSessionManager, type SessionSnapshot } from "./session";
@@ -34,6 +35,10 @@ const client = createBrowserClient(config);
 const manager = createSessionManager(client);
 const workspaceStore = createWorkspaceStore({
   client: client as unknown as AgentsClientLike | null,
+  guard: manager,
+});
+const boardStore = createBoardStore({
+  client: client as unknown as BoardClientLike | null,
   guard: manager,
 });
 
@@ -109,6 +114,9 @@ function render(): void {
               agents: workspaceStore.getSnapshot().agents,
               agentsState: workspaceStore.getSnapshot().agentsState,
               agentsError: workspaceStore.getSnapshot().agentsError,
+              board: boardStore.getSnapshot().view,
+              boardState: boardStore.getSnapshot().state,
+              boardError: boardStore.getSnapshot().error,
               nowMs: Date.now(),
             },
             {
@@ -117,6 +125,9 @@ function render(): void {
               },
               onRetryAgents: () => {
                 workspaceStore.retryAgents();
+              },
+              onRefreshBoard: () => {
+                boardStore.retry();
               },
             },
           ),
@@ -165,6 +176,14 @@ manager.subscribe((snapshot) => {
   }
 });
 manager.subscribe(render);
+// The board follows the workspace selection: every selection change (or
+// clear, on sign-out/invalidate) syncs the board synchronously, so the
+// previous workspace's rows are dropped before the repaint. Registered
+// before the render listener for the same reason as the store sync above.
+workspaceStore.subscribe((snapshot) => {
+  boardStore.syncSelection(snapshot.selection?.id ?? null);
+});
+boardStore.subscribe(render);
 workspaceStore.subscribe(render);
 window.addEventListener("hashchange", render);
 // Ages/labels recompute locally every tick; heartbeats are NOT refetched.

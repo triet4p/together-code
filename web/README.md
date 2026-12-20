@@ -123,7 +123,38 @@ derivation:
 
 Displayed ages recompute every 5 seconds without refetching; agents are
 refetched when the selection changes or the session signs in. The phone
-only ever runs read-only selects against `workspaces` and `agents`.
+only ever runs read-only selects against `workspaces`, `agents`, and the
+progress-board tables (`plans`, `tasks`, `task_dependencies`, `events`).
+
+## Progress board
+
+Below the agent list, the Overview shows a read-only progress board for
+the selected workspace: plans grouped with their tasks, a "No plan"
+bucket for tasks that name no plan (they are never dropped or forced
+into a plan), per-state task counts derived from the fetched rows, and
+the most recent workspace events (newest first, at most 50). Switching
+workspace clears the previous board synchronously and drops late
+fetches, reusing the same session-epoch + selection-generation guard as
+the agent list.
+
+Each task row shows its title, its `tasks.state` verbatim (`pending`,
+`ready`, `in_progress`, `in_review`, `done`, `blocked`), assignee when
+recorded (`Unassigned` otherwise), blocked reason and next action for
+blocked tasks, dependency links resolved to task titles in both
+directions (`Depends on` / `Blocked by`; a reference to a task outside
+the fetched set renders as `missing task #<id>`), created/updated
+timestamps, and any evidence references as plain text. Evidence is
+never fetched or linked to content — the three reference columns
+(`evidence_link`, `evidence_ref_id`, `evidence_digest`) render as text
+only. Archived plans stay visible with an `archived` badge. Event rows
+show `kind`, `event_id`, time, and the payload as bounded plain text —
+the `events` table has no actor/subject columns, so whatever a writer
+recorded lives in `payload`.
+
+The board only ever runs read-only selects (`plans`, `tasks`,
+`task_dependencies`, `events`, each scoped by `workspace_id` plus RLS),
+and it refetches only on selection change, sign-in, or the Refresh /
+Retry buttons — there is no polling.
 
 ## Service worker and cache scope
 
@@ -244,6 +275,7 @@ src/
   supabase-client.ts  the one browser client factory (public env only)
   session.ts          session state machine + epoch in-flight guard
   workspaces.ts       workspace selection store + agent health/freshness rule
+  board.ts            read-only progress board fetch/mapping/store
   styles.css          responsive shell styles (light/dark)
 vite.config.ts        optional local-HTTPS dev/preview via env cert paths
 ```

@@ -431,6 +431,9 @@ function baseModel(overrides: Partial<OverviewModel> = {}): OverviewModel {
     agents: [],
     agentsState: "loaded",
     agentsError: null,
+    board: null,
+    boardState: "idle",
+    boardError: null,
     nowMs: NOW,
     ...overrides,
   };
@@ -439,7 +442,11 @@ function baseModel(overrides: Partial<OverviewModel> = {}): OverviewModel {
 describe("overview view", () => {
   it("lists duplicate names disambiguated, keyed by distinct ids, and reports selection by id", () => {
     const onSelectWorkspace = vi.fn();
-    const view = overviewView(baseModel(), { onSelectWorkspace, onRetryAgents: vi.fn() });
+    const view = overviewView(baseModel(), {
+      onSelectWorkspace,
+      onRetryAgents: vi.fn(),
+      onRefreshBoard: vi.fn(),
+    });
     document.body.append(view);
 
     const picker = view.querySelector<HTMLSelectElement>("select#workspace-picker")!;
@@ -469,7 +476,7 @@ describe("overview view", () => {
           { agentId: "att-1", role: "subagent", status: "attention_needed", lastHeartbeatAt: secondsAgo(300) },
         ],
       }),
-      { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn() },
+      { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn() },
     );
     document.body.append(view);
     const rows = [...view.querySelectorAll<HTMLLIElement>(".agent-row")];
@@ -498,7 +505,7 @@ describe("overview view", () => {
   });
 
   it("shows the zero-agents empty state with an explanation", () => {
-    const view = overviewView(baseModel(), { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn() });
+    const view = overviewView(baseModel(), { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn() });
     expect(view.textContent).toContain("No agents seen yet");
     expect(view.textContent).toContain("heartbeat");
     expect(view.querySelector(".agent-row")).toBeNull();
@@ -509,6 +516,7 @@ describe("overview view", () => {
     const view = overviewView(baseModel({ agentsState: "error", agentsError: "boom" }), {
       onSelectWorkspace: vi.fn(),
       onRetryAgents,
+      onRefreshBoard: vi.fn(),
     });
     document.body.append(view);
     const alert = view.querySelector('[role="alert"]')!;
@@ -526,7 +534,7 @@ describe("overview view", () => {
       { agentId: "stale-main", role: "main", status: "online", lastHeartbeatAt: secondsAgo(10) },
       { agentId: "stale-sub", role: "subagent", status: "online", lastHeartbeatAt: secondsAgo(300) },
     ];
-    const handlers = { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn() };
+    const handlers = { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn() };
     // Non-empty model: a regression painting snapshot rows during loading
     // (the state a same-selection refetch produces) must fail here.
     const loadingView = overviewView(
