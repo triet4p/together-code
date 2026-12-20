@@ -11,6 +11,7 @@ import {
   type RegistrationResult,
   type SessionBinding,
 } from "./src/session/start.js";
+import { TcAsk } from "./src/tools/ask.js";
 import { registerTcTools } from "./src/tools/register.js";
 import { TcTools } from "./src/tools/service.js";
 import type { ExtensionAPILike } from "./src/types.js";
@@ -45,6 +46,18 @@ export default function (pi: ExtensionAPILike): void {
       }
       return activeBinding.getClient();
     }),
+    new TcAsk(
+      async () => {
+        if (activeBinding === null) {
+          throw new Error("together-code: no active session binding (session_start has not run)");
+        }
+        return activeBinding.getClient();
+      },
+      () =>
+        activeBinding === null
+          ? null
+          : { sessionId: activeBinding.sessionId, role: activeBinding.role },
+    ),
   );
   pi.on("session_start", async (_event, ctx) => {
     try {

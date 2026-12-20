@@ -110,6 +110,47 @@ export interface TaskListQuery {
   limit?: number;
 }
 
+/** One questions row as stored by the daemon proxy. */
+export interface QuestionRow {
+  id: number;
+  workspace_id: string;
+  asking_agent_id: string | null;
+  session_id: string | null;
+  prompt: string;
+  status: string;
+  answer: string | null;
+  timeout_at: string | null;
+  answered_at: string | null;
+  created_at: string;
+  updated_at: string;
+  [key: string]: unknown;
+}
+
+/** Body for POST /questions; only provided fields are sent. */
+export interface CreateQuestionBody {
+  prompt: string;
+  asking_agent_id?: string;
+  session_id?: string;
+  timeout_ms?: number;
+}
+
+/** Body for POST /questions/{id}/wait; empty uses the stored deadline. */
+export interface WaitQuestionBody {
+  timeout_ms?: number;
+}
+
+/**
+ * Response of POST /questions/{id}/wait: answered carries the answer
+ * text (read fresh by the daemon), timed_out has no answer key, and
+ * pending is the daemon-shutdown interruption shape.
+ */
+export interface WaitQuestionResponse {
+  question_id: number;
+  status: string;
+  answer?: string;
+  question?: QuestionRow;
+}
+
 export interface AgentRow {
   id?: number;
   workspace_id?: string;
@@ -148,6 +189,25 @@ export class WorkspaceMismatchError extends Error {
 
 export type FetchImpl = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** Per-call transport options: an external abort signal and an
+ * optional deadline override (`null` means no deadline at all). */
+export interface RequestCallOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number | null;
+}
+
+/** The error a fetch produces when the caller's signal aborts. */
+export function abortError(): Error {
+  const err = new Error("request aborted by caller signal");
+  err.name = "AbortError";
+  return err;
+}
+
+/** Whether an error is a caller-signal abort (never a daemon failure). */
+export function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
 export interface DaemonClientOptions {
   fetchImpl?: FetchImpl;
   timeoutMs?: number;
@@ -171,10 +231,20 @@ export class DaemonClient {
     method: "GET" | "POST" | "PATCH",
     route: string,
     body?: unknown,
-    timeoutMs?: number,
+    timeoutMs?: number | null,
+    externalSignal?: AbortSignal,
   ): Promise<T> {
+    if (externalSignal?.aborted === true) {
+      throw abortError();
+    }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs ?? this.timeoutMs);
+    const onExternalAbort = (): void => {
+      controller.abort();
+    };
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+    const effectiveTimeout = timeoutMs === undefined ? this.timeoutMs : timeoutMs;
+    const timer =
+      effectiveTimeout === null ? undefined : setTimeout(() => controller.abort(), effectiveTimeout);
     let res: Response;
     try {
       res = await this.fetchImpl(`${this.baseUrl}${route}`, {
@@ -188,9 +258,15 @@ export class DaemonClient {
         signal: controller.signal,
       });
     } catch (err) {
+      // A caller abort is not a daemon failure: surface it as-is so
+      // callers can distinguish cancellation from unreachable.
+      if (externalSignal?.aborted) {
+        throw abortError();
+      }
       throw new DaemonUnreachableError(operation, err);
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
     }
     const text = await res.text();
     let parsed: unknown = null;
@@ -295,6 +371,39 @@ export class DaemonClient {
 
   async getInbox(id: number): Promise<InboxRow> {
     return this.request<InboxRow>("get inbox", "GET", `/inbox/${id}`);
+  }
+
+  async createQuestion(
+    body: CreateQuestionBody,
+    opts: RequestCallOptions = {},
+  ): Promise<QuestionRow> {
+    return this.request<QuestionRow>("create question", "POST", "/questions", body, undefined, opts.signal);
+  }
+
+  async getQuestion(id: number): Promise<QuestionRow> {
+    return this.request<QuestionRow>("get question", "GET", `/questions/${id}`);
+  }
+
+  /**
+   * One held wait for a stored question. No general HTTP deadline is
+   * applied by default: the wait holds until the daemon resolves it
+   * (answer, stored deadline, or shutdown) or the caller's signal
+   * aborts. `opts.timeoutMs` overrides: a number bounds this call,
+   * `null` keeps it unbounded.
+   */
+  async waitQuestion(
+    id: number,
+    body: WaitQuestionBody = {},
+    opts: RequestCallOptions = {},
+  ): Promise<WaitQuestionResponse> {
+    return this.request<WaitQuestionResponse>(
+      "wait question",
+      "POST",
+      `/questions/${id}/wait`,
+      body,
+      opts.timeoutMs === undefined ? null : opts.timeoutMs,
+      opts.signal,
+    );
   }
 
   async registerSession(input: {

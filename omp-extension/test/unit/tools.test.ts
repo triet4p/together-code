@@ -10,6 +10,7 @@ import {
   type UpdateTaskBody,
   type WorkspaceRow,
 } from "../../src/daemon/client.js";
+import { TcAsk, type AskTransport } from "../../src/tools/ask.js";
 import { registerTcTools, TC_TOOL_NAMES } from "../../src/tools/register.js";
 import {
   TcToolError,
@@ -222,6 +223,21 @@ class FakeTransport implements TcTransport {
 
 function toolsFor(fake: FakeTransport): TcTools {
   return new TcTools(async () => fake);
+}
+
+function stubAsk(): TcAsk {
+  const unused = async (): Promise<never> => {
+    throw new Error("unused in task-tool binding tests");
+  };
+  const transport: AskTransport = {
+    createQuestion: unused,
+    waitQuestion: unused,
+    getQuestion: unused,
+  };
+  return new TcAsk(
+    async () => transport,
+    () => ({ sessionId: "binding-test-session", role: "main" }),
+  );
 }
 
 async function catchErr(p: Promise<unknown>): Promise<TcToolError> {
@@ -493,8 +509,9 @@ describe("inbox read-only boundary", () => {
     expect(fake.count("updateTask")).toBe(0);
     expect(fake.count("createTask")).toBe(0);
     expect(fake.count("addDependency")).toBe(0);
-    // No question-wait or delivery-ack tools in this slice.
-    expect(TC_TOOL_NAMES).not.toContain("tc_ask");
+    // Question waiting lives in tc_ask (separate tool); inbox tools
+    // still expose no delivery-ack or forward surface.
+    expect(TC_TOOL_NAMES).toContain("tc_ask");
     for (const name of TC_TOOL_NAMES) {
       expect(name).not.toContain("_ack");
       expect(name).not.toContain("forward");
@@ -528,7 +545,7 @@ describe("extension tool binding", () => {
   it("registers exactly the tc_* tool set, with and without an injected zod", () => {
     for (const withZod of [false, true]) {
       const { pi, defs } = fakePi(withZod);
-      registerTcTools(pi, toolsFor(new FakeTransport()));
+      registerTcTools(pi, toolsFor(new FakeTransport()), stubAsk());
       expect(defs.map((d) => d.name)).toEqual([...TC_TOOL_NAMES]);
     }
   });
@@ -537,7 +554,7 @@ describe("extension tool binding", () => {
     const fake = new FakeTransport();
     fake.tasks.set(8, makeRow(8, { state: "in_review" }));
     const { pi, defs } = fakePi(true);
-    registerTcTools(pi, toolsFor(fake));
+    registerTcTools(pi, toolsFor(fake), stubAsk());
     const def = defs.find((d) => d.name === "tc_task_done");
     expect(def).toBeDefined();
     const res = await def?.execute("call-1", { task_id: 8, evidence_ref_id: "ev-x" });
@@ -553,7 +570,7 @@ describe("extension tool binding", () => {
   it("executes tc_block validation through the registered definition with zero writes", async () => {
     const fake = new FakeTransport();
     const { pi, defs } = fakePi(false);
-    registerTcTools(pi, toolsFor(fake));
+    registerTcTools(pi, toolsFor(fake), stubAsk());
     const def = defs.find((d) => d.name === "tc_block");
     const err = await def
       ?.execute("call-2", { task_id: 8, blocked_reason: "", blocked_next_action: "next" })

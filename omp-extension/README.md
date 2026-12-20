@@ -94,6 +94,7 @@ Entry states for create are `pending`, `ready`, `blocked`.
 | `tc_plan_get` | `plan_id` | `{plan}` | validation/not_found/upstream/unreachable |
 | `tc_inbox_list` | optional `status` (`pending`/`delivered`/`acked`), `limit` | `{inbox}` | read-only: never forwards text, never changes delivery state |
 | `tc_inbox_get` | `inbox_id` | `{inbox}` | read-only: never forwards text, never changes delivery state |
+| `tc_ask` | `prompt` (required), optional positive `timeout_ms` | `{status, question_id, answer?, question?}` where `status` is `answered` (answer text present), `timed_out` (deadline expired, no answer), `pending` (daemon shutdown interrupted the wait), or `cancelled` (OMP abort freed the turn; the question row is left untouched) | main-session only: subagents are refused pre-flight with `tc_block` guidance and zero daemon calls; invalid timeout/prompt likewise. One create + one held wait, no retry/poll; transport/upstream failures fail distinctly |
 
 Evidence fields accept reference-shaped values only (bounded
 link/id/digest strings the daemon validates); progress text bodies are
@@ -106,8 +107,12 @@ or fails distinctly as `uncertain` with outcome `not_landed` (read-back
 shows the write did not land) or `unknown` (read-back failed/ambiguous).
 A mutation is never blindly re-POSTed or re-PATCHed.
 
-Question waiting (`tc_ask`) and inbox delivery acknowledgement are
-deliberately not part of this tool set.
+`tc_ask` creates one question row and holds one wait request for it
+inside the daemon (no general HTTP deadline; the stored per-question
+deadline from `timeout_ms` governs, or no deadline when omitted).
+The owner answers out of band — there is no daemon answer endpoint —
+and the daemon reports only what a fresh row read shows. Inbox
+delivery acknowledgement is deliberately not part of this tool set.
 
 ## Daemon binary discovery
 

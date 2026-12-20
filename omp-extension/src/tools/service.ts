@@ -122,7 +122,7 @@ export interface DependencyMutationResult {
 
 const MAX_BLOCKED_FIELD_LENGTH = 1000;
 
-function classify(err: unknown, operation: string): TcToolError {
+export function classifyTcToolError(err: unknown, operation: string): TcToolError {
   if (err instanceof TcToolError) return err;
   if (err instanceof DaemonHttpError) {
     const kind: TcToolErrorKind =
@@ -218,7 +218,7 @@ export class TcTools {
     try {
       return await this.getTransport();
     } catch (err) {
-      throw classify(err, operation);
+      throw classifyTcToolError(err, operation);
     }
   }
 
@@ -227,7 +227,7 @@ export class TcTools {
     try {
       return await run(transport);
     } catch (err) {
-      throw classify(err, operation);
+      throw classifyTcToolError(err, operation);
     }
   }
 
@@ -248,7 +248,7 @@ export class TcTools {
       const task = await transport.createTask(body);
       return { task, reconciliation: "applied" };
     } catch (err) {
-      if (!isUncertainTrigger(err)) throw classify(err, "create task");
+      if (!isUncertainTrigger(err)) throw classifyTcToolError(err, "create task");
       return this.reconcileCreate(transport, body, err);
     }
   }
@@ -374,7 +374,7 @@ export class TcTools {
       const task = await transport.updateTask(id, body);
       return { task, reconciliation: "applied" };
     } catch (err) {
-      if (!isUncertainTrigger(err)) throw classify(err, operation);
+      if (!isUncertainTrigger(err)) throw classifyTcToolError(err, operation);
     }
     // Uncertain write: reconcile by safe read-back, never re-PATCH.
     let row: TaskRow;
@@ -408,7 +408,7 @@ export class TcTools {
       const dependency = await transport.addDependency(taskId, dependsOnTaskId);
       return { dependency, reconciliation: "applied" };
     } catch (err) {
-      if (!isUncertainTrigger(err)) throw classify(err, "add dependency");
+      if (!isUncertainTrigger(err)) throw classifyTcToolError(err, "add dependency");
     }
     let edges: DependencyRow[];
     try {

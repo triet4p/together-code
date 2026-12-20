@@ -7,6 +7,7 @@
 // with a distinct kind instead of reporting success.
 
 import type { ExtensionAPILike, ToolResultLike, ZodLike } from "../types.js";
+import { TcAsk } from "./ask.js";
 import { TcTools } from "./service.js";
 
 function asRecord(params: Record<string, unknown>): Record<string, unknown> {
@@ -44,9 +45,10 @@ export const TC_TOOL_NAMES = [
   "tc_plan_get",
   "tc_inbox_list",
   "tc_inbox_get",
+  "tc_ask",
 ] as const;
 
-export function registerTcTools(pi: ExtensionAPILike, tools: TcTools): void {
+export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk): void {
   const z: ZodLike | undefined = pi.zod;
   const optStr = (): unknown => (z !== undefined ? z.string().optional() : undefined);
   const optNum = (): unknown => (z !== undefined ? z.number().int().optional() : undefined);
@@ -324,5 +326,17 @@ export function registerTcTools(pi: ExtensionAPILike, tools: TcTools): void {
       const inbox = await tools.getInbox(num(p, "inbox_id") as number);
       return result({ inbox });
     },
+  });
+
+  pi.registerTool({
+    name: "tc_ask",
+    label: "Together-code: ask the owner",
+    description:
+      "Main-session only: create one question and hold this turn in a single wait until the owner answers out of band (no poll, no retry). Optional timeout_ms sets the stored deadline; outcomes are answered, timed_out, pending (daemon shutdown) or cancelled (abort). Subagents must use tc_block instead.",
+    parameters: schema({
+      prompt: reqStr(),
+      timeout_ms: optNum(),
+    }),
+    execute: (id, params, signal) => ask.execute(id, params, signal),
   });
 }
