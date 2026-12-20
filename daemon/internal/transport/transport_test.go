@@ -597,6 +597,78 @@ func TestShutdownReleasesInFlightPoll(t *testing.T) {
 	}
 }
 
+// A main session superseded while its poll is held must receive
+// nothing more: the held poll answers empty timed_out without
+// consuming the queue, and the new main receives the envelope.
+func TestSupersededMidHoldPollReceivesNothing(t *testing.T) {
+	q := newTestQueue(t)
+	_, ts := newTestServer(t, q, transport.Config{PollTimeout: 5 * time.Second})
+	register(t, ts.URL, "main-1", "main")
+
+	type outcome struct {
+		res pollResult
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		status, raw, err := requestJSON(http.MethodPost, ts.URL+"/messages/poll", fakeToken, map[string]string{"session_id": "main-1"})
+		if err != nil {
+			done <- outcome{err: err}
+			return
+		}
+		if status != http.StatusOK {
+			done <- outcome{err: fmt.Errorf("poll status %d body %s", status, raw)}
+			return
+		}
+		var res pollResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			done <- outcome{err: err}
+			return
+		}
+		done <- outcome{res: res}
+	}()
+
+	// Let the poll settle into its hold with an empty queue, then
+	// supersede main-1 and only then enqueue the fixture: any
+	// delivery to the held poll would be post-supersession leakage.
+	time.Sleep(150 * time.Millisecond)
+	register(t, ts.URL, "main-2", "main")
+	enqueueMessage(t, q, "evt-superseded", "inbox:insert", `{"message":"for current main"}`)
+
+	select {
+	case out := <-done:
+		if out.err != nil {
+			t.Fatalf("held poll errored: %v", out.err)
+		}
+		if len(out.res.Messages) != 0 || !out.res.TimedOut {
+			t.Fatalf("superseded held poll = %+v, want empty timed_out (no leaked envelope)", out.res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("held poll was not released after supersession within 2s")
+	}
+
+	// The stale poll must not have consumed the item: the current
+	// main receives the same envelope identity.
+	res, _ := poll(t, ts.URL, "main-2")
+	if len(res.Messages) != 1 {
+		t.Fatalf("current main poll = %+v, want the single queued envelope", res)
+	}
+	var env struct {
+		EventID string `json:"event_id"`
+		Kind    string `json:"kind"`
+	}
+	rawEnv, err := json.Marshal(res.Messages[0])
+	if err != nil {
+		t.Fatalf("re-marshal envelope: %v", err)
+	}
+	if err := json.Unmarshal(rawEnv, &env); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if env.EventID != "evt-superseded" || env.Kind != "inbox:insert" {
+		t.Errorf("current main envelope = %+v, want evt-superseded/inbox:insert unconsumed", env)
+	}
+}
+
 func TestFakeTokenNeverAppearsInLogs(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))

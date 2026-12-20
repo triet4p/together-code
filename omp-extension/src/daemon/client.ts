@@ -126,6 +126,27 @@ export interface QuestionRow {
   [key: string]: unknown;
 }
 
+/** One delivery-queue envelope from POST /messages/poll ({seq,event_id,kind,payload}). */
+export interface MessageEnvelope {
+  seq: number;
+  event_id: string;
+  kind: string;
+  payload: unknown;
+}
+
+/** Response of POST /messages/poll; `timed_out` holds with empty messages. */
+export interface PollMessagesResponse {
+  messages: MessageEnvelope[];
+  timed_out: boolean;
+}
+
+/** Response of POST /messages/ack. */
+export interface AckMessageResponse {
+  event_id: string;
+  seq: number;
+  state: string;
+}
+
 /** Body for POST /questions; only provided fields are sent. */
 export interface CreateQuestionBody {
   prompt: string;
@@ -402,6 +423,49 @@ export class DaemonClient {
       `/questions/${id}/wait`,
       body,
       opts.timeoutMs === undefined ? null : opts.timeoutMs,
+      opts.signal,
+    );
+  }
+
+  /**
+   * One long-poll for due delivery-queue envelopes as `sessionId`.
+   * The daemon holds the request (default ~25s server-side) and
+   * answers empty `timed_out` for non-main sessions; `timeoutMs`
+   * optionally shortens the hold (daemon caps it at its own hold).
+   * No client-side deadline applies unless `timeoutMs` bounds the
+   * hold — the caller's `signal` always governs cancellation.
+   */
+  async pollMessages(
+    input: { sessionId: string; timeoutMs?: number },
+    opts: RequestCallOptions = {},
+  ): Promise<PollMessagesResponse> {
+    const body: Record<string, unknown> = { session_id: input.sessionId };
+    if (input.timeoutMs !== undefined) body["timeout_ms"] = input.timeoutMs;
+    return this.request<PollMessagesResponse>(
+      "poll messages",
+      "POST",
+      "/messages/poll",
+      body,
+      input.timeoutMs === undefined ? null : input.timeoutMs + 10_000,
+      opts.signal,
+    );
+  }
+
+  /**
+   * Ack one delivered envelope by event_id. The daemon persists the
+   * inbox ack before marking its queue item acked; a persistence
+   * failure answers 502 with the item still retry-eligible.
+   */
+  async ackMessage(
+    eventId: string,
+    opts: RequestCallOptions = {},
+  ): Promise<AckMessageResponse> {
+    return this.request<AckMessageResponse>(
+      "ack message",
+      "POST",
+      "/messages/ack",
+      { event_id: eventId },
+      undefined,
       opts.signal,
     );
   }

@@ -18,6 +18,8 @@ export interface FakeDaemonOptions {
   pid?: number;
   startedAt?: string;
   failAgentRegister?: boolean;
+  /** Delay before answering POST /messages/poll (keeps poll loops calm). */
+  pollDelayMs?: number;
 }
 
 export interface FakeDaemon {
@@ -30,9 +32,13 @@ export interface FakeDaemon {
     sessionRegister: number;
     agentBodies: unknown[];
     sessionBodies: unknown[];
+    pollBodies: Record<string, unknown>[];
+    ackBodies: Record<string, unknown>[];
     order: string[];
     authHeaders: (string | undefined)[];
   };
+  /** Queue one poll batch (envelopes as plain {seq,event_id,kind,payload}). */
+  enqueuePollBatch: (envelopes: unknown[]) => void;
 }
 
 export async function startFakeDaemon(
@@ -48,9 +54,12 @@ export async function startFakeDaemon(
     sessionRegister: 0,
     agentBodies: [],
     sessionBodies: [],
+    pollBodies: [],
+    ackBodies: [],
     order: [],
     authHeaders: [],
   };
+  const pollBatches: unknown[][] = [];
 
   const server: Server = createServer((req, res) => {
     const send = (status: number, body: unknown) => {
@@ -75,7 +84,7 @@ export async function startFakeDaemon(
           workspace_id: workspaceId,
           status: "ok",
           started_at: startedAt,
-          listen_addr: `127.0.0.1:${(server.address() as AddressInfo).port}`,
+          listen_addr: `127.0.0.1:${(server.address() as AddressInfo | null)?.port ?? 0}`,
         });
         return;
       }
@@ -104,6 +113,28 @@ export async function startFakeDaemon(
         calls.sessionBodies.push(body);
         const b = body as { session_id: string; role: string };
         send(200, { session_id: b.session_id, role: b.role, registered: true });
+        return;
+      }
+      if (req.method === "POST" && url === "/messages/poll") {
+        calls.pollBodies.push(body as Record<string, unknown>);
+        const batch = pollBatches.shift() ?? [];
+        const respond = (): void =>
+          send(200, { messages: batch, timed_out: batch.length === 0 });
+        if ((opts.pollDelayMs ?? 0) > 0) {
+          setTimeout(respond, opts.pollDelayMs);
+        } else {
+          respond();
+        }
+        return;
+      }
+      if (req.method === "POST" && url === "/messages/ack") {
+        calls.ackBodies.push(body as Record<string, unknown>);
+        const b = body as { event_id: string };
+        send(200, { event_id: b.event_id, seq: 0, state: "acked" });
+        return;
+      }
+      if (req.method === "GET" && url === "/tasks") {
+        send(200, { tasks: [] });
         return;
       }
       send(404, { error: "not found" });
@@ -136,6 +167,9 @@ export async function startFakeDaemon(
     baseUrl,
     workspaceId,
     calls,
+    enqueuePollBatch: (envelopes: unknown[]) => {
+      pollBatches.push(envelopes);
+    },
     close: () =>
       (() => {
         const closed = Promise.withResolvers<void>();

@@ -114,6 +114,57 @@ The owner answers out of band — there is no daemon answer endpoint —
 and the daemon reports only what a fresh row read shows. Inbox
 delivery acknowledgement is deliberately not part of this tool set.
 
+## Inbox forwarding job
+
+On `session_start` for a **main** session only, the extension starts a
+process-side background job (`src/inbox/job.ts`) that long-polls the
+daemon delivery queue and forwards external inbox messages into the
+session. It is the only delivery path for inbox content: `tc_inbox_list`
+/ `tc_inbox_get` stay read-only, and no LLM-side polling exists anywhere.
+
+- **Mechanism:** the real `ctx.startAsyncJob` when the host provides
+  it (omp 19.8.3 does whenever the session has a job manager); only
+  when absent at runtime does the identical loop run process-side
+  under an abort controller, with the same cancel-on-shutdown
+  semantics. Either way the job ends with the session.
+- **Gating (double):** the job starts only when `ctx.agent.kind ===
+  "main"` and the T1 binding role is `main` — subagent/unknown sessions
+  never start it and never poll. The loop rechecks "still this main
+  session" immediately before every forward; identity loss stops the
+  loop instead of forwarding under a stale identity.
+- **Loop:** each iteration re-resolves the transport through the T1
+  binding (`getClient()` re-ensures/re-registers after daemon loss),
+  then `POST /messages/poll` with the **current** session id. Returned
+  envelopes are processed in `seq` order.
+- **Filtering:** only actionable inbox deliveries forward — kind
+  `inbox:insert`/`inbox:update` whose row payload has `status:
+  "pending"` and non-empty `message` text (targeted at this session
+  when a target is present). Task/agent/question/status changes,
+  inbox deletes, and delivered/acked rows are skipped with no forward
+  and no ack.
+- **Injection + ack:** `pi.sendUserMessage(text, { attribution:
+  "agent" })` is the sole injection path; `POST /messages/ack`
+  follows only after that handoff resolves. A rejected handoff is
+  never acked or deduped, so daemon redelivery retries it.
+- **Dedup / retry:** handed-off event ids are remembered by the live
+  receiver **before** acking (bounded, FIFO-evicting; the daemon's
+  persisted ack is the primary guard). An ack failure (the daemon
+  answers 502 when ack persistence fails, leaving the item
+  retry-eligible) therefore redelivers to an ack-only retry — never a
+  re-injection by the same receiver.
+
+**Boundary (at-least-once, not exactly-once):** a crash between
+handoff and ack loses the in-process dedup memory, so the next
+receiver re-injects the message. That window is inherent to
+handoff-then-ack delivery and is recorded honestly rather than
+hidden. Supersession is caught on both sides: within this process
+(`/new`, shutdown, child lifecycles) by the pre-forward recheck
+over the owning session's record, and across processes by the
+daemon rechecking main eligibility immediately before each queue
+drain, so a superseded session's held poll receives nothing and
+consumes nothing. Full RPC idle-wake transcript proof is owned by
+the later RPC tier, not this job.
+
 ## Daemon binary discovery
 
 The launcher resolves the daemon binary in this order:

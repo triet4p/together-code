@@ -144,7 +144,7 @@ func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.pollMain(w, r, timer)
+	s.pollMain(w, r, req.SessionID, timer)
 }
 
 func (s *Server) pollHold(w http.ResponseWriter, req pollRequest) (time.Duration, bool) {
@@ -163,10 +163,20 @@ func (s *Server) pollHold(w http.ResponseWriter, req pollRequest) (time.Duration
 	return hold, true
 }
 
-func (s *Server) pollMain(w http.ResponseWriter, r *http.Request, timer *time.Timer) {
+func (s *Server) pollMain(w http.ResponseWriter, r *http.Request, sessionID string, timer *time.Timer) {
 	ticker := time.NewTicker(pollTick)
 	defer ticker.Stop()
 	for {
+		// Recheck main eligibility immediately before draining: a
+		// session superseded mid-hold (a newer main registered) must
+		// receive nothing further, and the queued items must stay
+		// for the current main. The answer is the same empty
+		// timed_out shape as hold expiry, so supersession stays
+		// indistinguishable from an ordinary empty wait.
+		if !s.sessions.IsMain(sessionID) {
+			writeJSON(w, http.StatusOK, pollResponse{Messages: []Envelope{}, TimedOut: true})
+			return
+		}
 		if msgs := s.drainDue(); len(msgs) > 0 {
 			writeJSON(w, http.StatusOK, pollResponse{Messages: msgs, TimedOut: false})
 			return
