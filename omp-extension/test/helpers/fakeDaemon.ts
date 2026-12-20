@@ -20,6 +20,14 @@ export interface FakeDaemonOptions {
   failAgentRegister?: boolean;
   /** Delay before answering POST /messages/poll (keeps poll loops calm). */
   pollDelayMs?: number;
+  /** Answer POST /agents/heartbeat with 502 (upstream write failure). */
+  failHeartbeat?: boolean;
+  /** Answer POST /agents/shutdown with 502 (upstream write failure). */
+  failShutdown?: boolean;
+  /** Answer POST /sessions/unregister with 502. */
+  failUnregister?: boolean;
+  /** Delay answering POST /agents/shutdown (simulates a wedged daemon write). */
+  shutdownDelayMs?: number;
 }
 
 export interface FakeDaemon {
@@ -34,6 +42,9 @@ export interface FakeDaemon {
     sessionBodies: unknown[];
     pollBodies: Record<string, unknown>[];
     ackBodies: Record<string, unknown>[];
+    heartbeatBodies: Record<string, unknown>[];
+    shutdownBodies: Record<string, unknown>[];
+    unregisterBodies: Record<string, unknown>[];
     order: string[];
     authHeaders: (string | undefined)[];
   };
@@ -56,6 +67,9 @@ export async function startFakeDaemon(
     sessionBodies: [],
     pollBodies: [],
     ackBodies: [],
+    heartbeatBodies: [],
+    shutdownBodies: [],
+    unregisterBodies: [],
     order: [],
     authHeaders: [],
   };
@@ -113,6 +127,59 @@ export async function startFakeDaemon(
         calls.sessionBodies.push(body);
         const b = body as { session_id: string; role: string };
         send(200, { session_id: b.session_id, role: b.role, registered: true });
+        return;
+      }
+      if (req.method === "POST" && url === "/agents/heartbeat") {
+        calls.order.push("agents/heartbeat");
+        calls.heartbeatBodies.push(body as Record<string, unknown>);
+        if (opts.failHeartbeat === true) {
+          send(502, { error: "upstream request failed" });
+          return;
+        }
+        const b = body as { session_id: string; agent_id?: string };
+        send(200, {
+          id: 7,
+          workspace_id: workspaceId,
+          agent_id: b.agent_id ?? b.session_id,
+          session_id: b.session_id,
+          status: "online",
+        });
+        return;
+      }
+      if (req.method === "POST" && url === "/agents/shutdown") {
+        calls.order.push("agents/shutdown");
+        calls.shutdownBodies.push(body as Record<string, unknown>);
+        if (opts.failShutdown === true) {
+          send(502, { error: "upstream request failed" });
+          return;
+        }
+        const b = body as { session_id: string; agent_id?: string; status?: string };
+        const respond = (): void => {
+          if (res.destroyed) return;
+          send(200, {
+            id: 7,
+            workspace_id: workspaceId,
+            agent_id: b.agent_id ?? b.session_id,
+            session_id: b.session_id,
+            status: b.status ?? "attention_needed",
+          });
+        };
+        if ((opts.shutdownDelayMs ?? 0) > 0) {
+          setTimeout(respond, opts.shutdownDelayMs);
+        } else {
+          respond();
+        }
+        return;
+      }
+      if (req.method === "POST" && url === "/sessions/unregister") {
+        calls.order.push("sessions/unregister");
+        calls.unregisterBodies.push(body as Record<string, unknown>);
+        if (opts.failUnregister === true) {
+          send(502, { error: "upstream request failed" });
+          return;
+        }
+        const b = body as { session_id: string };
+        send(200, { session_id: b.session_id, registered: false });
         return;
       }
       if (req.method === "POST" && url === "/messages/poll") {

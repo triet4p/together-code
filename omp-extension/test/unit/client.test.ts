@@ -60,6 +60,51 @@ describe("DaemonClient auth", () => {
   });
 });
 
+describe("DaemonClient session lifecycle wire", () => {
+  it("posts heartbeat/shutdown/unregister with session identity and explicit status", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    const fetchImpl = async (input: string, init?: RequestInit) => {
+      calls.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+      return new Response(
+        JSON.stringify({ session_id: "s1", agent_id: "s1", status: "online", registered: false }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const client = new DaemonClient("http://127.0.0.1:18765", "t", { fetchImpl });
+    await client.heartbeatAgent({ sessionId: "s1", agentId: "s1" });
+    await client.shutdownAgent({ sessionId: "s1", agentId: "s1", status: "offline" });
+    await client.unregisterSession({ sessionId: "s1" });
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:18765/agents/heartbeat",
+        body: { session_id: "s1", agent_id: "s1" },
+      },
+      {
+        url: "http://127.0.0.1:18765/agents/shutdown",
+        body: { session_id: "s1", status: "offline", agent_id: "s1" },
+      },
+      {
+        url: "http://127.0.0.1:18765/sessions/unregister",
+        body: { session_id: "s1" },
+      },
+    ]);
+  });
+
+  it("omits agent_id when not supplied (daemon defaults it to session_id)", async () => {
+    let body: unknown;
+    const fetchImpl = async (_input: string, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ session_id: "s2", status: "online" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const client = new DaemonClient("http://127.0.0.1:18765", "t", { fetchImpl });
+    await client.heartbeatAgent({ sessionId: "s2" });
+    expect(body).toEqual({ session_id: "s2" });
+  });
+});
+
 describe("DaemonClient task proxy wire", () => {
   it("PATCHes task updates with only the supplied body fields", async () => {
     let seenMethod: string | undefined;

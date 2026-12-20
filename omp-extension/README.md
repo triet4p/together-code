@@ -165,6 +165,61 @@ drain, so a superseded session's held poll receives nothing and
 consumes nothing. Full RPC idle-wake transcript proof is owned by
 the later RPC tier, not this job.
 
+## Session liveness and teardown
+
+Liveness is owned per session by the extension (`src/session/lifecycle.ts`),
+not by the daemon's own heartbeat. The daemon heartbeat
+(`daemon/internal/heartbeat`, default interval 15s, stale after 3
+consecutive failed beats — a ~45s window) is workspace/entrypoint-level:
+it beats at most one configured agent identity. Extension sessions are
+registered under their own session ids, so each one beats its own row.
+
+- **Per-session heartbeat:** every registered session — main and
+  subagent alike — runs one heartbeat loop that beats immediately on
+  start, then every `DEFAULT_HEARTBEAT_INTERVAL_MS` (10s), via
+  `POST /agents/heartbeat` with its own `session_id` + `agent_id`
+  (from its session record; the daemon defaults agent_id to
+  session_id at registration). 10s sits safely below the daemon stale
+  window (~45s = 3 × 15s): a few lost beats stay inside the window,
+  without per-second write load. Each iteration re-resolves the
+  transport through the session binding (re-ensures/re-registers after
+  daemon loss) and rechecks that this record is still the live one.
+  A failed beat is logged and counted; the loop continues to the next
+  interval.
+- **Clean shutdown:** on `session_shutdown` the extension first
+  cancels and drains that session's heartbeat loop and inbox job
+  (in-flight poll/beat aborted; no forward or beat after disposal),
+  then sends `POST /agents/shutdown` with `{session_id, agent_id,
+  status: "offline"}` explicitly — the daemon otherwise defaults
+  shutdown status to `attention_needed`. Drain-before-write matters:
+  a beat landing after the offline write would stamp the row back
+  online. On success the daemon also drops the session's local
+  delivery eligibility. The whole teardown is bounded to a 1800ms
+  ceiling derived from OMP's 2-second `session_shutdown` handler
+  budget: drain ≤450ms, offline write ≤1080ms, unregister fallback
+  ≤450ms, each phase also capped by the budget remaining. A hung
+  drain proceeds after its slice (loops already cancelled, so no
+  post-disposal forward/beat is possible); a hung offline write
+  settles as `unreachable` with no fallback claim; the fallback runs
+  only after a fast primary failure with budget remaining.
+- **Replacement:** a new main supersedes other mains in-process by
+  draining only their loops/jobs and recording only their identities
+  offline; child sessions are untouched. A same-session restart
+  drains the old loops with no offline write (the identity lives on
+  under the new binding) and starts exactly one successor loop — no
+  duplicate heartbeat or delivery jobs after `/new`-equivalent
+  rebinds.
+- **Fallback:** if the shutdown write fails but the daemon is still
+  reachable, teardown sends `POST /sessions/unregister {session_id}`,
+  which removes only local delivery eligibility. That does **not**
+  attest a persisted `offline` agents status, and teardown reports
+  it as `local-unregister`, not `offline`.
+- **Daemon unreachable:** if neither write lands, teardown reports
+  `unreachable` honestly. It never invents a persisted offline
+  status, and lifecycle events never infer task completion or any
+  task state change — heartbeat/shutdown paths call only the
+  agents/sessions endpoints and write no task rows.
+
 ## Daemon binary discovery
 
 The launcher resolves the daemon binary in this order:
@@ -189,6 +244,9 @@ npm test
 
 Unit tests cover discovery parsing/validation, identity-mismatch rejection,
 auth-header use (fake token against a localhost daemon double), concurrent
-ensure convergence with a fake spawner, role mapping, and the
-registration-failure-vs-healthy-listener distinction. They need no real
-daemon, OMP session, or cloud credential.
+ensure convergence with a fake spawner, role mapping, the
+registration-failure-vs-healthy-listener distinction, and per-session
+lifecycle (heartbeat cadence/identity, child isolation, replacement
+drain, explicit-offline shutdown, unregister fallback, unreachable
+honesty) against fake transports and the localhost daemon double. They
+need no real daemon, OMP session, or cloud credential.

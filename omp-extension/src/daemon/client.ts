@@ -479,6 +479,56 @@ export class DaemonClient {
       role: input.role,
     });
   }
+
+  /**
+   * One liveness beat for a registered session. The daemon stamps
+   * the agent row online with a fresh `last_heartbeat_at` and never
+   * creates an identity implicitly (unknown agent → error). Callers
+   * pass the session's own `session_id` (and its `agent_id` when
+   * known; the daemon defaults agent_id to session_id).
+   */
+  async heartbeatAgent(
+    input: { sessionId: string; agentId?: string },
+    opts: RequestCallOptions = {},
+  ): Promise<AgentRow> {
+    const body: Record<string, unknown> = { session_id: input.sessionId };
+    if (input.agentId !== undefined) body["agent_id"] = input.agentId;
+    return this.request<AgentRow>("heartbeat agent", "POST", "/agents/heartbeat", body, opts.timeoutMs, opts.signal);
+  }
+
+  /**
+   * Record an explicit session shutdown. `status` is always sent by
+   * this bridge ("offline" for clean shutdown) because the daemon
+   * otherwise defaults to `attention_needed`. On success the daemon
+   * also drops the session's local delivery eligibility.
+   */
+  async shutdownAgent(
+    input: { sessionId: string; agentId?: string; status: string },
+    opts: RequestCallOptions = {},
+  ): Promise<AgentRow> {
+    const body: Record<string, unknown> = { session_id: input.sessionId, status: input.status };
+    if (input.agentId !== undefined) body["agent_id"] = input.agentId;
+    return this.request<AgentRow>("shutdown agent", "POST", "/agents/shutdown", body, opts.timeoutMs, opts.signal);
+  }
+
+  /**
+   * Remove only the session's local delivery eligibility daemon-side.
+   * Fallback for when the agent shutdown write cannot update the
+   * upstream row: this never attests a persisted agents.status.
+   */
+  async unregisterSession(
+    input: { sessionId: string },
+    opts: RequestCallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      "unregister session",
+      "POST",
+      "/sessions/unregister",
+      { session_id: input.sessionId },
+      opts.timeoutMs,
+      opts.signal,
+    );
+  }
 }
 
 export interface ValidatedHealth {

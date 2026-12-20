@@ -130,6 +130,27 @@ export class SessionBinding {
     return this.connection.client;
   }
 
+  /**
+   * The already-established daemon client, or null when this binding
+   * has not connected yet. Shutdown paths use this instead of
+   * `getClient()`: teardown must never re-ensure (spawn/adopt) a
+   * daemon or re-register (mark online) a departing session just to
+   * say goodbye — a dead daemon stays honestly unreachable.
+   */
+  cachedClient(): DaemonClient | null {
+    return this.connection?.client ?? null;
+  }
+
+  /**
+   * This session's daemon agent id: the registered row's `agent_id`
+   * when known, else the session id (the daemon's registration
+   * default). Heartbeat/shutdown beats carry both ids.
+   */
+  agentId(): string {
+    const rowId = this.registration?.agentRow.agent_id;
+    return rowId !== undefined && rowId !== "" ? rowId : this.sessionId;
+  }
+
   private async freshCacheHit(conn: DaemonConnection): Promise<RegistrationResult | null> {
     try {
       const health = await conn.client.health(2_000);

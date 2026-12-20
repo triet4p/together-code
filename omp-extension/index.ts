@@ -17,6 +17,11 @@
 import { defaultLogger } from "./src/daemon/launcher.js";
 import { startInboxJob, type InboxJobHandle } from "./src/inbox/job.js";
 import {
+  startSessionHeartbeat,
+  teardownSessionLifecycle,
+  type SessionHeartbeatHandle,
+} from "./src/session/lifecycle.js";
+import {
   handleSessionStart,
   type RegistrationResult,
   type SessionBinding,
@@ -32,6 +37,14 @@ export interface SessionRecord {
   binding: SessionBinding;
   /** Inbox job for this session (main sessions only; null otherwise). */
   job: InboxJobHandle | null;
+  /** Per-session heartbeat loop (every registered session; null after teardown). */
+  lifecycle: SessionHeartbeatHandle | null;
+}
+
+/** Optional factory deps (OMP passes only `pi`; tests/harnesses may scale the beat). */
+export interface ExtensionDeps {
+  /** Per-session heartbeat interval override; default is the lifecycle cadence. */
+  heartbeatIntervalMs?: number;
 }
 
 const sessions = new Map<string, SessionRecord>();
@@ -58,7 +71,7 @@ export async function ensureSessionRegistration(
   return record.binding.ensureRegistered();
 }
 
-export default function (pi: ExtensionAPILike): void {
+export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
   // This factory invocation is bound by OMP to one session (fresh pi
   // per session), so `own` always names the owning session's record
   // even though the module-level map is shared with child sessions.
@@ -89,21 +102,60 @@ export default function (pi: ExtensionAPILike): void {
     const sessionId = ctx.sessionManager.getSessionId();
     try {
       const binding = await handleSessionStart(ctx, { logger: defaultLogger });
-      // Same-session restart: stop only that session's previous job.
-      sessions.get(sessionId)?.job?.cancel();
-      const record: SessionRecord = { sessionId, binding, job: null };
+      // Same-session restart: drain only that session's previous
+      // heartbeat + job. No offline write — the identity lives on
+      // under the new binding (an offline write would race the
+      // just-completed re-registration back to offline), and the
+      // new record below starts exactly one fresh loop each.
+      const previous = sessions.get(sessionId);
+      if (previous !== undefined) {
+        await teardownSessionLifecycle({
+          sessionId,
+          agentId: previous.binding.agentId(),
+          lifecycle: previous.lifecycle,
+          inboxJob: previous.job,
+          transport: null,
+          sendOffline: false,
+          logger: defaultLogger,
+        });
+      }
+      const record: SessionRecord = { sessionId, binding, job: null, lifecycle: null };
       sessions.set(sessionId, record);
       own.record = record;
       if (binding.role === "main") {
-        // Supersession inside this process: a new main stops other
-        // mains' jobs (only theirs — child records are untouched).
-        for (const [otherId, other] of sessions) {
-          if (otherId !== sessionId && other.binding.role === "main" && other.job !== null) {
-            other.job.cancel();
+        // Supersession inside this process: a new main tears down
+        // other mains only (their heartbeat + job drained, their
+        // identity recorded offline) — child records are untouched.
+        for (const [otherId, other] of [...sessions]) {
+          if (
+            otherId !== sessionId &&
+            other.binding.role === "main" &&
+            (other.job !== null || other.lifecycle !== null)
+          ) {
+            await teardownSessionLifecycle({
+              sessionId: otherId,
+              agentId: other.binding.agentId(),
+              lifecycle: other.lifecycle,
+              inboxJob: other.job,
+              transport: other.binding.cachedClient(),
+              sendOffline: true,
+              logger: defaultLogger,
+            });
             other.job = null;
+            other.lifecycle = null;
           }
         }
       }
+      // Every registered session beats its own row (main and
+      // subagent alike); the loop rechecks that this record is
+      // still the live one before each beat.
+      record.lifecycle = startSessionHeartbeat(binding, {
+        ...(deps.heartbeatIntervalMs === undefined
+          ? {}
+          : { intervalMs: deps.heartbeatIntervalMs }),
+        isCurrent: () => sessions.get(sessionId) === record,
+        logger: defaultLogger,
+      });
       // Main-only inbox forwarding (double-gated inside startInboxJob
       // on ctx.agent.kind + binding role; the loop rechecks the
       // OWNING session's record before every forward). Subagent
@@ -135,22 +187,45 @@ export default function (pi: ExtensionAPILike): void {
       ctx.ui?.notify?.(`together-code: daemon ensure/register failed: ${message}`, "error");
       // Drop only this session's failed record; other sessions keep theirs.
       if (own.record !== null && own.record.sessionId === sessionId) {
-        own.record.job?.cancel();
+        const failed = own.record;
         sessions.delete(sessionId);
         own.record = null;
+        await teardownSessionLifecycle({
+          sessionId,
+          agentId: failed.binding.agentId(),
+          lifecycle: failed.lifecycle,
+          inboxJob: failed.job,
+          transport: null,
+          sendOffline: false,
+          logger: defaultLogger,
+        });
       }
     }
   });
-  pi.on("session_shutdown", (_event, ctx) => {
+  pi.on("session_shutdown", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
-    // Stop only the shutting-down session's job and record.
     const record = sessions.get(sessionId);
-    if (record !== undefined) {
-      record.job?.cancel();
-      sessions.delete(sessionId);
-    }
     if (own.record?.sessionId === sessionId) {
       own.record = null;
     }
+    if (record === undefined) {
+      return;
+    }
+    // Remove the record first so identity rechecks fail at once
+    // (no post-disposal forward/beat), then drain this session's
+    // loops and record its clean shutdown explicitly offline.
+    // A record whose handles were already drained by supersession
+    // gets no second offline write.
+    sessions.delete(sessionId);
+    const alreadyDrained = record.lifecycle === null && record.job === null;
+    await teardownSessionLifecycle({
+      sessionId,
+      agentId: record.binding.agentId(),
+      lifecycle: record.lifecycle,
+      inboxJob: record.job,
+      transport: record.binding.cachedClient(),
+      sendOffline: !alreadyDrained,
+      logger: defaultLogger,
+    });
   });
 }
