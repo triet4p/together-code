@@ -1,3 +1,4 @@
 .tmp/
 *.env
 omp-extension/node_modules/
+.keys/
