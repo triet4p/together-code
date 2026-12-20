@@ -2,9 +2,15 @@
 //
 // Precedence, from lowest to highest: built-in defaults, JSON config
 // file, environment variables, explicit caller overrides (command-line
-// flags in the daemon entry point). Secret values are accepted from the
-// file or the environment only; they are never accepted from flags, never
-// echoed in errors, and callers must not log them.
+// flags in the daemon entry point). The daemon's global credential
+// store (~/.together-code/credentials.json, moved by TC_HOME)
+// additionally fills any Supabase field left empty by the config file
+// and the environment: per-field, a non-empty TC_SUPABASE_* value
+// overrides the store, and the store fills the gaps. The scoped
+// access token is selected per workspace_id from the store. Secret
+// values are accepted from a file or the environment only; they are
+// never accepted from flags, never echoed in errors, and callers must
+// not log them.
 package config
 
 import (
@@ -18,11 +24,15 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"togethercode/daemon/internal/credentials"
+	"togethercode/daemon/internal/identity"
 )
 
 // Environment variable names read by Load.
 const (
 	EnvConfigFile          = "TC_DAEMON_CONFIG"
+	EnvHome                = "TC_HOME"
 	EnvWorkspaceDir        = "TC_WORKSPACE_DIR"
 	EnvSupabaseURL         = "TC_SUPABASE_URL"
 	EnvSupabaseAPIKey      = "TC_SUPABASE_API_KEY"
@@ -70,6 +80,8 @@ type Config struct {
 	SupabaseURL         string
 	SupabaseAPIKey      string
 	SupabaseAccessToken string
+	// HomeDir is the daemon global home holding credentials.json.
+	HomeDir             string
 	ListenAddr          string
 	TokenPath           string
 	PollInterval        time.Duration
@@ -98,6 +110,15 @@ func (c Config) LockDir() string {
 	return filepath.Join(c.StateDir(), "instance.lock")
 }
 
+// CredentialsPath returns the global credential store path for this
+// config's home directory.
+func (c Config) CredentialsPath() string {
+	if c.HomeDir == "" {
+		return ""
+	}
+	return credentials.Path(c.HomeDir)
+}
+
 // Overrides carries caller-provided values with the highest precedence.
 // Only non-secret fields may be supplied here.
 type Overrides struct {
@@ -113,6 +134,9 @@ type Options struct {
 	ConfigFile string
 	// LookupEnv resolves environment variables; nil means os.LookupEnv.
 	LookupEnv func(string) (string, bool)
+	// HomeDir is the explicit daemon home directory. When empty,
+	// TC_HOME is consulted, then <user home>/.together-code.
+	HomeDir string
 	// Overrides holds the highest-precedence non-secret values.
 	Overrides Overrides
 }
@@ -180,6 +204,17 @@ func Load(ctx context.Context, opts Options) (Config, error) {
 	if opts.Overrides.ListenAddr != "" {
 		cfg.ListenAddr = opts.Overrides.ListenAddr
 	}
+	home, err := credentials.ResolveHome(opts.HomeDir, lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.HomeDir = home
+	// The global credential store fills per-field gaps only: values
+	// already set (notably a non-empty TC_SUPABASE_* environment
+	// value) are never replaced.
+	if err := applyGlobalCredentials(&cfg); err != nil {
+		return Config{}, err
+	}
 	if err := cfg.validate(ctx); err != nil {
 		return Config{}, err
 	}
@@ -242,16 +277,84 @@ func loadFile(path string, cfg *Config) error {
 	return nil
 }
 
+// applyGlobalCredentials fills any empty Supabase field from the
+// daemon's global credential store (credentials.json in HomeDir): the
+// URL and publishable API key directly, and the scoped access token
+// from the entry for this workspace's id. A missing store is not an
+// error here — validation reports the missing field afterwards. A
+// present but unreadable or malformed store is a startup error naming
+// the file; values are never echoed.
+func applyGlobalCredentials(cfg *Config) error {
+	store, present, err := credentials.Load(credentials.Path(cfg.HomeDir))
+	if err != nil {
+		return err
+	}
+	if !present {
+		return nil
+	}
+	for _, p := range []struct{ src, dst *string }{
+		{&store.SupabaseURL, &cfg.SupabaseURL},
+		{&store.SupabaseAPIKey, &cfg.SupabaseAPIKey},
+	} {
+		if strings.TrimSpace(*p.dst) == "" && strings.TrimSpace(*p.src) != "" {
+			*p.dst = strings.TrimSpace(*p.src)
+		}
+	}
+	if strings.TrimSpace(cfg.SupabaseAccessToken) == "" {
+		if id := existingWorkspaceID(cfg.WorkspaceDir); id != "" {
+			if tok := store.TokenFor(id); strings.TrimSpace(tok) != "" {
+				cfg.SupabaseAccessToken = strings.TrimSpace(tok)
+			}
+		}
+	}
+	return nil
+}
+
+// existingWorkspaceID returns the workspace id already recorded in
+// the workspace state directory, or "" when there is none (first
+// start) or it is not a well-formed id. A corrupt identity file is
+// left for the identity step in the daemon entry point to surface;
+// it never selects a token here.
+func existingWorkspaceID(workspaceDir string) string {
+	ws := strings.TrimSpace(workspaceDir)
+	if ws == "" {
+		ws = "."
+	}
+	abs, err := filepath.Abs(ws)
+	if err != nil {
+		return ""
+	}
+	stateDir := Config{WorkspaceDir: abs}.StateDir()
+	data, err := os.ReadFile(identity.FilePath(stateDir))
+	if err != nil {
+		return ""
+	}
+	id := strings.TrimSpace(string(data))
+	if !identity.Valid(id) {
+		return ""
+	}
+	return id
+}
+
 func applyEnv(lookup func(string) (string, bool), cfg *Config) error {
 	str := func(env string, dst *string) {
 		if v, ok := lookup(env); ok {
 			*dst = v
 		}
 	}
+	// Upstream credentials: only a non-empty environment value
+	// overrides the config file or fills over the credential file;
+	// an empty or whitespace-only value leaves the field to the
+	// credential file (or fails validation when absent everywhere).
+	supStr := func(env string, dst *string) {
+		if v, ok := lookup(env); ok && strings.TrimSpace(v) != "" {
+			*dst = v
+		}
+	}
 	str(EnvWorkspaceDir, &cfg.WorkspaceDir)
-	str(EnvSupabaseURL, &cfg.SupabaseURL)
-	str(EnvSupabaseAPIKey, &cfg.SupabaseAPIKey)
-	str(EnvSupabaseAccessToken, &cfg.SupabaseAccessToken)
+	supStr(EnvSupabaseURL, &cfg.SupabaseURL)
+	supStr(EnvSupabaseAPIKey, &cfg.SupabaseAPIKey)
+	supStr(EnvSupabaseAccessToken, &cfg.SupabaseAccessToken)
 	str(EnvListenAddr, &cfg.ListenAddr)
 	str(EnvTokenPath, &cfg.TokenPath)
 	durs := []struct {

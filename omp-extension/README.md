@@ -17,15 +17,23 @@ never stops it.
    (cd daemon && go build -o ../.tmp/bin/tc-daemon.exe ./cmd/daemon)    # Windows
    ```
 
-2. Provide the daemon's upstream inputs **by environment variable name**
-   (never on a command line, never committed). The extension inherits these
-   from the OMP process environment and passes them to the daemon it spawns:
+2. Ensure the daemon's **global credential store** exists at
+   `~/.together-code/credentials.json` (the daemon home; `TC_HOME`
+   moves it — see the daemon README's "Global credentials and login"
+   section). Together-code owns this store: the daemon reads it at
+   startup, so **no `TC_SUPABASE_*` variables need to exist in
+   whatever shell launched OMP**, and this extension plays no part in
+   the credential path. Populate it once from a terminal with
+   `tc-daemon login`, and mint/rotate the scoped token with
+   `supabase/tools/mint-token … -out ~/.together-code/credentials.json`.
+   (Login is terminal-only on purpose — secrets typed into a chat
+   composer would enter the transcript.)
 
-   | Env var | Meaning |
-   |---|---|
-   | `TC_SUPABASE_URL` | Supabase data-API base URL (daemon normalizes spellings) |
-   | `TC_SUPABASE_API_KEY` | Publishable/apikey for the daemon's PostgREST client |
-   | `TC_SUPABASE_ACCESS_TOKEN` | Optional scoped access token |
+   The environment is only an optional override: a non-empty
+   `TC_SUPABASE_URL`, `TC_SUPABASE_API_KEY`, or
+   `TC_SUPABASE_ACCESS_TOKEN` inherited from the OMP process wins
+   per-field over the store, and an empty one is ignored. Never place
+   credentials on a command line or commit them.
 
    Optional daemon overrides follow the daemon README (`TC_DAEMON_CONFIG`,
    `TC_DAEMON_LISTEN_ADDR`, `TC_DAEMON_TOKEN_PATH`, …).

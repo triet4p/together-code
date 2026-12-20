@@ -8,14 +8,21 @@ SIGINT/SIGTERM.
 ## Configuration
 
 Precedence, lowest to highest: built-in defaults, JSON config file,
-environment variables, command-line flags. Missing or invalid required
-values produce a clear error naming the field (never the secret value)
-and a nonzero exit.
+environment variables, command-line flags. For the three Supabase
+upstream fields the daemon's global credential store (below)
+additionally fills any gap: per-field, a non-empty `TC_SUPABASE_*`
+environment value wins over the store, and an empty one never
+overrides it. Missing or invalid required values produce a clear
+error naming the field (never the secret value) and a nonzero exit.
+The "File key" column names keys of the optional JSON config file;
+the global credential store uses the schema shown under "Global
+credentials and login".
 
 | Setting | Env var | File key | Default |
 |---|---|---|---|
 | Workspace folder | `TC_WORKSPACE_DIR` | `workspace_dir` | working directory |
 | Config file path | `TC_DAEMON_CONFIG` | — | none (flag `-config` overrides) |
+| Daemon global home | `TC_HOME` | — | `~/.together-code` |
 | Supabase data-API base URL | `TC_SUPABASE_URL` | `supabase_url` | required |
 | Supabase API key (publishable/apikey) | `TC_SUPABASE_API_KEY` | `supabase_api_key` | required |
 | Scoped access token (optional) | `TC_SUPABASE_ACCESS_TOKEN` | `supabase_access_token` | empty |
@@ -31,7 +38,7 @@ and a nonzero exit.
 | Long-poll timeout | `TC_DAEMON_LONG_POLL_TIMEOUT` | `long_poll_timeout` | `25s` |
 
 Flags: `-workspace`, `-listen`, `-config`, `-version`. Flags accept only
-non-secret values; secrets are read from the file or the environment and
+non-secret values; secrets are read from a file or the environment and
 must never be placed on a command line. Relative `token_path` values are
 resolved against the workspace folder. `supabase_url` accepts the
 project host base spellings `https://<ref>.supabase.co`,
@@ -49,6 +56,69 @@ Example config file:
   "poll_interval": "20s"
 }
 ```
+
+### Global credentials and login
+
+Together-code owns its upstream credentials in a global store —
+`~/.together-code/credentials.json` (the home directory is
+`$TC_HOME` when set, else `~/.together-code`) — so a cold spawn needs
+no `TC_SUPABASE_*` variables in whatever shell launched the daemon,
+and the extension plays no part in the credential path. The store
+holds one scoped token per workspace, because a scoped JWT is
+per-workspace:
+
+```json
+{
+  "supabase_url": "https://example.supabase.co",
+  "supabase_api_key": "...",
+  "workspaces": {
+    "<workspace_id>": {"access_token": "..."}
+  }
+}
+```
+
+Resolution is per-field: a non-empty `TC_SUPABASE_*` environment
+value (or a value from the JSON config file above) wins, and the
+store fills whatever is still empty; the access token comes from
+`workspaces[<this workspace's id>]`, where the id is the one already
+recorded in `<workspace>/.tmp/daemon/workspace-id` (on the very first
+start, before that file exists, the token is simply absent and the
+daemon falls back to the API key — see the realtime section). Missing
+URL or API key everywhere, the usual error names the missing field. A
+present but malformed store is a startup error naming the file —
+values are never logged and there is no silent fallback to partial
+credentials. The store is written atomically with restrictive
+permissions (owner-only file in an owner-only directory, the same
+discipline as the loopback `token` file). The operator signing key
+never enters the repository or the daemon — the daemon only ever
+holds minted JWTs.
+
+Populate or rotate the store from a terminal with the daemon's own
+`login` subcommand:
+
+```bash
+tc-daemon login   # prompts for any value not given as a flag
+tc-daemon login -workspace <workspace-id> -url <url> -apikey <key> -token <jwt>
+```
+
+Flags are `-url`, `-apikey`, `-token`, `-workspace`, and `-home`
+(default `$TC_HOME` or `~/.together-code`). Any missing value is
+prompted on stdin and never printed back; prefer the prompts over
+the secret-bearing flags (a command line is visible in process
+lists). `-workspace` defaults to the workspace-id recorded in the
+current directory's `.tmp/daemon/workspace-id` state file when one
+exists, and is required otherwise. A blank answer keeps an already
+stored value. Validation is minimal and offline — non-empty fields,
+an absolute http(s) URL, and a three-segment JWT shape — and the
+summary shows only the workspace id, the Supabase host, the token
+expiry when decodable, and the store path. Restart the daemon to
+pick up a new or rotated token. Login is deliberately terminal-only:
+typing secrets into an agent chat composer would put them in the
+transcript, so there is no in-chat login command. Alternatively the
+mint tool writes a freshly minted token straight into the store:
+`supabase/tools/mint-token … -out ~/.together-code/credentials.json`
+(preserving the URL, API key, and other workspaces' tokens;
+re-running it is the rotation path).
 
 ## Workspace identity and state files
 
@@ -68,6 +138,12 @@ All runtime state lives in `<workspace>/.tmp/daemon/`:
   `(updated_at, id)` positions, rewritten atomically after each successful
   batch); a corrupt file is a startup error, a file for another workspace
   is ignored.
+
+Credentials are deliberately NOT in this directory: the global store
+in the daemon home (`~/.together-code/credentials.json`) holds the
+Supabase URL, API key, and per-workspace tokens — see "Global
+credentials and login" above. This directory keeps only per-workspace
+runtime state.
 
 This directory is gitignored via the `.tmp/` entry in the repository
 `.gitignore`, so `git status` stays clean for workspaces in this
@@ -107,9 +183,10 @@ one wildcard subscription per workspace-scoped table (`agents`, `plans`,
 `tasks`, `task_dependencies`, `questions`, `inbox`, `events`), each
 filtered server-side by `workspace_id=eq.<id>`. An optional short-lived
 scoped access token from config (`TC_SUPABASE_ACCESS_TOKEN` /
-`supabase_access_token`) is sent only in the join payload — never minted,
-never logged; when absent the server falls back to the connection API
-key. Subscription ids from join replies map back to tables, so events are
+`supabase_access_token`, or the global credential store) is sent only
+in the join payload — never minted, never logged; when absent the server
+falls back to the connection API key. Subscription ids from join replies
+map back to tables, so events are
 attributed by table. A heartbeat on the `phoenix` topic runs every 15s by
 default (protocol maximum 25s) with per-ref ack tracking, and inbound
 frames/messages are capped at 1 MiB (oversize is rejected before

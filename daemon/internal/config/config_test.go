@@ -13,6 +13,16 @@ const fakeKey = "fake-api-key-for-tests-12345"
 
 func envLookup(m map[string]string) func(string) (string, bool) {
 	return func(k string) (string, bool) {
+		// Hermetic daemon home: tests never read the developer's real
+		// ~/.together-code store unless they set TC_HOME (or
+		// Options.HomeDir) explicitly. The default points at a path
+		// Load only ever reads, and which no test creates.
+		if k == EnvHome {
+			if v, ok := m[k]; ok {
+				return v, ok
+			}
+			return filepath.Join(os.TempDir(), "togethercode-config-tests-absent-home"), true
+		}
 		v, ok := m[k]
 		return v, ok
 	}
@@ -240,5 +250,154 @@ func TestConfigViaEnvFileVariable(t *testing.T) {
 	}
 	if cfg.SupabaseURL != "https://example.co" {
 		t.Errorf("SupabaseURL = %q", cfg.SupabaseURL)
+	}
+}
+
+const fakeScopedToken = "fake-scoped-token-for-tests-12345"
+
+const testWorkspaceID = "11111111-2222-4333-8444-555555555555"
+const otherWorkspaceID = "22222222-3333-4444-8555-666666666666"
+
+func writeGlobalCredentials(t *testing.T, home, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(home, "credentials.json")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func writeWorkspaceID(t *testing.T, ws, id string) {
+	t.Helper()
+	dir := filepath.Join(ws, ".tmp", "daemon")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workspace-id"), []byte(id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGlobalCredentialsOnlyResolvesUpstream(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	writeWorkspaceID(t, ws, testWorkspaceID)
+	writeGlobalCredentials(t, home, `{
+		"supabase_url": "https://file.example.co/rest/v1/",
+		"supabase_api_key": "`+fakeKey+`",
+		"workspaces": {"`+testWorkspaceID+`": {"access_token": "`+fakeScopedToken+`"}}
+	}`)
+	// Zero TC_SUPABASE_* environment: the global credential store
+	// alone must resolve every upstream field (cold spawn from a
+	// shell that never exported the variables).
+	env := map[string]string{EnvWorkspaceDir: ws}
+	cfg, err := Load(context.Background(), Options{LookupEnv: envLookup(env), HomeDir: home})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SupabaseURL != "https://file.example.co" {
+		t.Errorf("SupabaseURL = %q, want normalized store value", cfg.SupabaseURL)
+	}
+	if cfg.SupabaseAPIKey != fakeKey {
+		t.Errorf("SupabaseAPIKey = %q, want store value", cfg.SupabaseAPIKey)
+	}
+	if cfg.SupabaseAccessToken != fakeScopedToken {
+		t.Errorf("SupabaseAccessToken = %q, want store value for this workspace", cfg.SupabaseAccessToken)
+	}
+	if want := filepath.Join(home, "credentials.json"); cfg.CredentialsPath() != want {
+		t.Errorf("CredentialsPath = %q, want %q", cfg.CredentialsPath(), want)
+	}
+	if cfg.HomeDir != home {
+		t.Errorf("HomeDir = %q, want %q", cfg.HomeDir, home)
+	}
+}
+
+func TestGlobalCredentialsTokenSelectedPerWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	writeWorkspaceID(t, ws, testWorkspaceID)
+	// The store carries a token only for a DIFFERENT workspace: it
+	// must never be selected for this one.
+	writeGlobalCredentials(t, home, `{
+		"supabase_url": "https://file.example.co",
+		"supabase_api_key": "`+fakeKey+`",
+		"workspaces": {"`+otherWorkspaceID+`": {"access_token": "`+fakeScopedToken+`"}}
+	}`)
+	env := map[string]string{EnvWorkspaceDir: ws}
+	cfg, err := Load(context.Background(), Options{LookupEnv: envLookup(env), HomeDir: home})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SupabaseAccessToken != "" {
+		t.Errorf("SupabaseAccessToken = %q, want empty (other workspace's token must not leak)", cfg.SupabaseAccessToken)
+	}
+}
+
+func TestGlobalCredentialsEnvOverridesPerField(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	writeWorkspaceID(t, ws, testWorkspaceID)
+	writeGlobalCredentials(t, home, `{
+		"supabase_url": "https://file.example.co",
+		"supabase_api_key": "`+fakeKey+`",
+		"workspaces": {"`+testWorkspaceID+`": {"access_token": "`+fakeScopedToken+`"}}
+	}`)
+	// TC_HOME comes through the environment map here (no
+	// Options.HomeDir), proving the lookup path as well.
+	env := map[string]string{
+		EnvHome:                home,
+		EnvWorkspaceDir:        ws,
+		EnvSupabaseURL:         "https://env.example.co",
+		EnvSupabaseAccessToken: "", // empty must not override the store
+	}
+	cfg, err := Load(context.Background(), Options{LookupEnv: envLookup(env)})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.HomeDir != home {
+		t.Errorf("HomeDir = %q, want TC_HOME %q", cfg.HomeDir, home)
+	}
+	if cfg.SupabaseURL != "https://env.example.co" {
+		t.Errorf("SupabaseURL = %q, want non-empty env over store", cfg.SupabaseURL)
+	}
+	if cfg.SupabaseAPIKey != fakeKey {
+		t.Errorf("SupabaseAPIKey = %q, want store value (env unset)", cfg.SupabaseAPIKey)
+	}
+	if cfg.SupabaseAccessToken != fakeScopedToken {
+		t.Errorf("SupabaseAccessToken = %q, want store value (empty env ignored)", cfg.SupabaseAccessToken)
+	}
+}
+
+func TestMalformedGlobalCredentialsErrors(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	path := writeGlobalCredentials(t, home, `{"supabase_url":"https://example.co","supabase_api_key":"fake-secret-malformed-value",`)
+	// Even with a complete environment, a malformed credential
+	// store is a startup error naming the file — never a silent
+	// fallback to partial credentials.
+	_, err := Load(context.Background(), Options{LookupEnv: envLookup(baseEnv(ws)), HomeDir: home})
+	if err == nil {
+		t.Fatal("want error for malformed global credentials")
+	}
+	if !strings.Contains(err.Error(), "credentials.json") || !strings.Contains(err.Error(), path) {
+		t.Errorf("error = %v, want it to name %q", err, path)
+	}
+	if strings.Contains(err.Error(), "fake-secret-malformed-value") || strings.Contains(err.Error(), fakeKey) {
+		t.Errorf("error leaks a secret value: %v", err)
+	}
+}
+
+func TestMissingUpstreamEverywhereErrors(t *testing.T) {
+	ws := t.TempDir()
+	env := map[string]string{EnvWorkspaceDir: ws}
+	_, err := Load(context.Background(), Options{LookupEnv: envLookup(env), HomeDir: t.TempDir()})
+	if err == nil {
+		t.Fatal("want error when upstream fields are absent from env and store")
+	}
+	if !strings.Contains(err.Error(), "supabase_url is required") {
+		t.Errorf("error = %v, want it to name the missing field", err)
 	}
 }

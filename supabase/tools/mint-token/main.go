@@ -9,7 +9,10 @@
 //
 // Custody rules: the private JWK file stays on the operator machine
 // in a gitignored location, is never printed, and is never committed.
-// Only the minted JWT (a bearer credential) reaches stdout.
+// Only the minted JWT (a bearer credential) reaches stdout — unless
+// -out is given, in which case the JWT is written into the daemon's
+// global credential store (~/.together-code/credentials.json) under
+// this workspace's entry and never reaches stdout at all.
 package main
 
 import (
@@ -22,8 +25,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -164,32 +169,144 @@ func pad32(v *big.Int) []byte {
 	return out
 }
 
+// credentialFile is the daemon's global credential store shape
+// (~/.together-code/credentials.json). The mint tool only ever sets
+// workspaces[<workspace_id>].access_token; the URL, publishable API
+// key, and every other workspace's entry are preserved verbatim when
+// the file already exists.
+type credentialFile struct {
+	SupabaseURL    string                         `json:"supabase_url,omitempty"`
+	SupabaseAPIKey string                         `json:"supabase_api_key,omitempty"`
+	Workspaces     map[string]workspaceCredential `json:"workspaces,omitempty"`
+}
+
+type workspaceCredential struct {
+	AccessToken string `json:"access_token,omitempty"`
+}
+
+// updateCredentialFile reads the credential store at path when it
+// exists (preserving its URL/API-key fields and other workspaces'
+// tokens, erroring on malformed content rather than discarding it),
+// sets this workspace's access token, and writes the file back
+// atomically with mode-restricted permissions, mirroring the
+// daemon's own token/cursor file discipline: parent directory 0700,
+// temp file 0600, rename over the destination. The token value never
+// appears in errors.
+func updateCredentialFile(path, workspaceID, token string) error {
+	if workspaceID == "" {
+		return errors.New("workspace id is required for -out")
+	}
+	var cred credentialFile
+	raw, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if derr := dec.Decode(&cred); derr != nil {
+			return fmt.Errorf("parse credential file %s: %w", path, derr)
+		}
+		var extra any
+		if derr := dec.Decode(&extra); derr != nil && !errors.Is(derr, io.EOF) {
+			return fmt.Errorf("parse credential file %s: %w", path, derr)
+		} else if derr == nil {
+			return fmt.Errorf("parse credential file %s: unexpected trailing data", path)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// New file: only the token field is written.
+	default:
+		return fmt.Errorf("read credential file %s: %w", path, err)
+	}
+	if cred.Workspaces == nil {
+		cred.Workspaces = make(map[string]workspaceCredential)
+	}
+	cred.Workspaces[workspaceID] = workspaceCredential{AccessToken: token}
+	data, err := json.MarshalIndent(cred, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode credential file %s: %w", path, err)
+	}
+	data = append(data, '\n')
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create credential dir %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".credentials.tmp-*")
+	if err != nil {
+		return fmt.Errorf("create credential temp in %s: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod credential temp: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write credential temp: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close credential temp: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("replace credential file %s: %w", path, err)
+	}
+	return nil
+}
+
 func main() {
-	keyPath := flag.String("key", os.Getenv("TC_SIGNING_KEY_PATH"), "path to private signing key JWK (default env TC_SIGNING_KEY_PATH)")
-	workspace := flag.String("workspace", "", "workspace_id the token is scoped to (required)")
-	sub := flag.String("sub", "", "subject UUID (default: stable derivation from workspace id)")
-	days := flag.Int("days", 180, "token lifetime in days")
-	flag.Parse()
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run executes one mint invocation and returns the process exit
+// code. Without -out the token goes to stdout (2 on usage error, 1
+// on failure); with -out the token goes only into the credential
+// file and stdout stays empty. The non-secret stderr summary
+// (kid, workspace, subject, expiry) is printed in both modes.
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("mint-token", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	keyPath := fs.String("key", os.Getenv("TC_SIGNING_KEY_PATH"), "path to private signing key JWK (default env TC_SIGNING_KEY_PATH)")
+	workspace := fs.String("workspace", "", "workspace_id the token is scoped to (required)")
+	sub := fs.String("sub", "", "subject UUID (default: stable derivation from workspace id)")
+	days := fs.Int("days", 180, "token lifetime in days")
+	out := fs.String("out", "", "write the minted token into this daemon credential store (default location ~/.together-code/credentials.json; preserves supabase_url/supabase_api_key and other workspaces' tokens; nothing is printed to stdout)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "mint-token: unexpected arguments")
+		return 2
+	}
 
 	if *keyPath == "" {
-		fmt.Fprintln(os.Stderr, "mint-token: -key or TC_SIGNING_KEY_PATH is required")
-		os.Exit(2)
+		fmt.Fprintln(stderr, "mint-token: -key or TC_SIGNING_KEY_PATH is required")
+		return 2
 	}
 	key, kid, err := loadPrivateKey(*keyPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "mint-token:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "mint-token:", err)
+		return 1
 	}
 	token, claims, err := mint(key, kid, *workspace, *sub, time.Now().UTC(), *days)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "mint-token:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "mint-token:", err)
+		return 1
 	}
-	fmt.Fprintln(os.Stderr, strings.Join([]string{
+	summary := []string{
 		"mint-token: kid=" + kid,
 		fmt.Sprintf("workspace_id=%s", claims.WorkspaceID),
 		fmt.Sprintf("sub=%s", claims.Sub),
 		fmt.Sprintf("exp=%s", time.Unix(claims.Exp, 0).UTC().Format(time.RFC3339)),
-	}, " "))
-	fmt.Println(token)
+	}
+	if *out != "" {
+		if err := updateCredentialFile(*out, *workspace, token); err != nil {
+			fmt.Fprintln(stderr, "mint-token:", err)
+			return 1
+		}
+		summary = append(summary, "credential_file="+*out)
+		fmt.Fprintln(stderr, strings.Join(summary, " "))
+		return 0
+	}
+	fmt.Fprintln(stderr, strings.Join(summary, " "))
+	fmt.Fprintln(stdout, token)
+	return 0
 }

@@ -4,7 +4,8 @@
 // lock, serves the loopback health endpoint, and shuts down gracefully
 // on SIGINT/SIGTERM, releasing the lock. A second start for the same
 // workspace adopts the running instance by exiting cleanly without
-// spawning a duplicate.
+// spawning a duplicate. The `login` subcommand (login.go) instead
+// stores upstream credentials in the global credential store and exits.
 package main
 
 import (
@@ -40,6 +41,9 @@ func main() {
 }
 
 func run() int {
+	if len(os.Args) > 1 && os.Args[1] == "login" {
+		return runLogin(os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+	}
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	configFile := fs.String("config", "", "JSON config file path (overrides TC_DAEMON_CONFIG)")
 	workspace := fs.String("workspace", "", "workspace folder (overrides TC_WORKSPACE_DIR)")
