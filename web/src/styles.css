@@ -129,6 +129,94 @@ body {
   text-align: right;
 }
 
+.auth-area {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.auth-email {
+  font-size: 0.875rem;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.signout-button {
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 40%);
+  background: transparent;
+  color: var(--header-ink);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 24rem;
+}
+
+.auth-input {
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 1rem;
+  width: 100%;
+}
+
+.auth-button {
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  border: none;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  font-family: inherit;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.auth-button:disabled,
+.auth-input:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.auth-button-secondary {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+}
+
+.auth-error {
+  margin: 0;
+  color: #b3261e;
+  line-height: 1.5;
+}
+
+.auth-actions {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.view-subheading {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.125rem;
+}
+
 .app-footer {
   padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
   text-align: center;

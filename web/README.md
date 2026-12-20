@@ -1,10 +1,11 @@
 # Together-code web (phone PWA shell)
 
-TypeScript + Vite single-page app shell for the future phone app. This step is
-**shell only**: an installable, navigable, responsive placeholder with a web
-app manifest and a shell-only service worker. There is no sign-in, no
-Supabase data access, and no simulated agents/tasks UI — the two views
-(Overview, Settings) are inert placeholders that prove navigation.
+TypeScript + Vite single-page app shell for the future phone app. It is an
+installable, navigable, responsive placeholder with a web app manifest and a
+shell-only service worker, plus owner sign-in: email + password via Supabase
+Auth, a session state machine, and a server-side membership probe that gates
+the (still placeholder) Overview/Settings views. There is no Supabase data
+beyond the authorized-workspaces probe yet, and no simulated agents/tasks UI.
 
 ## Prerequisites
 
@@ -16,6 +17,7 @@ Supabase data access, and no simulated agents/tasks UI — the two views
 ```bash
 npm ci            # clean install from the committed lockfile
 npm run typecheck # tsc --noEmit
+npm test          # vitest unit tests (session state machine, epoch guard, views)
 npm run build     # typecheck, then vite build -> dist/
 npm run dev       # Vite dev server (default http://localhost:5173)
 npm run preview   # serve the production build (default http://localhost:4173)
@@ -31,13 +33,56 @@ cp .env.example .env.local
 ```
 
 - `VITE_SUPABASE_URL` — public Supabase project URL.
-- `VITE_SUPABASE_PUBLISHABLE_KEY` — public publishable (anon-equivalent) key
-  placeholder; sign-in in a later step reads it.
+- `VITE_SUPABASE_PUBLISHABLE_KEY` — public publishable (anon-equivalent) key.
+  Sign-in creates the client only when both values are present; with none
+  set the app renders a "Not configured" state and never crashes.
 
-The shell renders identically with no `.env.local` at all; with none set,
-Settings reports "Public project URL configured: No". Never put a secret,
+The app renders with no `.env.local` at all; with none set it shows the
+"Not configured" state. Never put a secret,
 service-role key, daemon credential, or signing key in `.env.local` — Vite
 embeds `VITE_*` values in the public bundle. `.env.local` is gitignored.
+
+## Owner sign-in and account provisioning
+
+Sign-in is **email + password** via Supabase Auth (`signInWithPassword` in
+`src/supabase-client.ts` / `src/session.ts`). The password flow uses **no
+email redirect and no OAuth**, so no redirect-URL allowlist needs to be
+configured for this app on any origin it is served from (localhost, a LAN
+HTTPS preview, or a hosted HTTPS build). There is deliberately **no sign-up
+UI and no self-enrollment**: accounts and workspace access are provisioned
+by an administrator outside the app.
+
+To provision an owner account:
+
+1. Create the Auth user — Supabase Dashboard → Authentication → Users →
+   "Add user" (set email + password, confirm), or the Auth Admin API:
+   `POST /auth/v1/admin/users` with the service-role key (server-side only,
+   never in this app or in `.env.local`).
+2. Grant workspace membership with SQL in the Supabase SQL editor (trusted
+   server-side only; the `workspace_owners` table grants nothing to
+   browsers, so clients cannot read or modify it):
+
+   ```sql
+   insert into public.workspace_owners (user_id, workspace_id)
+   values ('<auth user uuid>', '<workspace id>');
+   ```
+
+   Revoke with the matching `delete from public.workspace_owners where
+   user_id = '<uuid>' and workspace_id = '<id>';`. Effect is immediate.
+3. Fill `.env.local` with the public `VITE_SUPABASE_URL` and
+   `VITE_SUPABASE_PUBLISHABLE_KEY`, rebuild/reload, and sign in with the
+   provisioned email + password.
+
+Session behavior (`src/session.ts`): the client persists the session in
+browser storage (`localStorage`, supabase-js's default storage key) and
+auto-refreshes tokens; the session is restored on reload. After sign-in the
+app probes `workspaces` through the owner-read RLS policy — zero rows means
+the account has no membership and the app shows a clear "No workspace
+access" state (retry + sign-out), never an anonymous fallback. Sign-out (or
+a refresh failure) clears the local identity immediately and bumps an epoch
+counter; async callers use `currentEpoch()` / `isCurrent(epoch)` /
+`runGuarded(epoch, work)` so in-flight responses from a previous identity
+are dropped instead of restored.
 
 Routing is hash-based (`#/` Overview, `#/settings` Settings) so the shell
 works on any static host with no rewrite rules; the hash never reaches the
@@ -155,10 +200,12 @@ public/
   favicon.svg
   icons/              self-drawn PNG icons (192 / 512 / maskable / apple-touch)
 src/
-  main.ts             entry: render, hash routing, worker registration
+  main.ts             entry: render, hash routing, worker registration, auth area
   router.ts           #/ and #/settings routes
-  views.ts            inert Overview / Settings placeholders
-  config.ts           public env presence (VITE_SUPABASE_URL)
+  views.ts            sign-in / unauthorized / config views; gated placeholders
+  config.ts           public env values (VITE_SUPABASE_URL, publishable key)
+  supabase-client.ts  the one browser client factory (public env only)
+  session.ts          session state machine + epoch in-flight guard
   styles.css          responsive shell styles (light/dark)
 vite.config.ts        optional local-HTTPS dev/preview via env cert paths
 ```

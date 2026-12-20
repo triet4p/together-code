@@ -9,13 +9,19 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
     "preview": "vite preview"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "jsdom": "31.3.0",
     "typescript": "^7.1.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.4",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.1"
   }
 }

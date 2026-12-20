@@ -1,0 +1,392 @@
+// Owner session state machine over a Supabase-like client.
+//
+// States are explicit; protected content may render only in `signed-in`.
+// Authorization is proven server-side by RLS: after sign-in the manager
+// probes `workspaces` (id, display_name) through the owner_read policy.
+// Zero rows means the authenticated account has no workspace membership and
+// lands in `unauthorized` — there is no anonymous or daemon fallback.
+//
+// Epoch guard: `epoch` increments on every identity change (sign-in of a
+// new user, user switch, sign-out, refresh failure). Async callers capture
+// `currentEpoch()` before work and use `isCurrent(epoch)` / `runGuarded()`
+// so a response produced for a previous identity can never be applied to
+// the current one.
+
+export interface WorkspaceRef {
+  id: string;
+  displayName: string | null;
+}
+
+export interface SessionUserRef {
+  id: string;
+  email: string | null;
+}
+
+export type UnauthorizedReason = "no-membership" | "probe-error";
+
+export type SessionState =
+  | { kind: "initializing" }
+  | { kind: "config-missing" }
+  | { kind: "signed-out"; error: string | null }
+  | {
+      kind: "signed-in";
+      user: SessionUserRef;
+      workspaces: readonly WorkspaceRef[];
+    }
+  | {
+      kind: "unauthorized";
+      user: SessionUserRef;
+      reason: UnauthorizedReason;
+      error: string | null;
+    };
+
+export interface SessionSnapshot {
+  state: SessionState;
+  epoch: number;
+  user: SessionUserRef | null;
+  workspaces: readonly WorkspaceRef[];
+}
+
+export type GuardedResult<T> =
+  | { status: "ok"; value: T }
+  | { status: "dropped" };
+
+interface SessionLike {
+  user: { id: string; email?: string | null } | null;
+  access_token?: string;
+}
+
+interface AuthErrorLike {
+  message: string;
+}
+
+export interface AuthClientLike {
+  getSession(): Promise<{ data: { session: SessionLike | null }; error: AuthErrorLike | null }>;
+  signInWithPassword(args: {
+    email: string;
+    password: string;
+  }): Promise<{
+    data: {
+      session: SessionLike | null;
+      user: { id: string; email?: string | null } | null;
+    };
+    error: AuthErrorLike | null;
+  }>;
+  signOut(options?: {
+    scope?: "global" | "local" | "others";
+  }): Promise<{ error: AuthErrorLike | null }>;
+  refreshSession(): Promise<{
+    data: { session: SessionLike | null };
+    error: AuthErrorLike | null;
+  }>;
+  onAuthStateChange(
+    callback: (event: string, session: SessionLike | null) => void,
+  ): { data: { subscription: { unsubscribe(): void } } };
+}
+
+export interface WorkspaceQueryLike {
+  select(
+    columns: string,
+  ): PromiseLike<{ data: unknown; error: AuthErrorLike | null }>;
+}
+
+export interface DataClientLike {
+  from(table: string): WorkspaceQueryLike;
+}
+
+export interface SupabaseLike {
+  auth: AuthClientLike;
+  from(table: string): WorkspaceQueryLike;
+}
+
+export interface SessionManager {
+  subscribe(listener: (snapshot: SessionSnapshot) => void): () => void;
+  getSnapshot(): SessionSnapshot;
+  init(): Promise<void>;
+  signIn(email: string, password: string): Promise<{ error: string | null }>;
+  signOut(): Promise<void>;
+  refreshSession(): Promise<{ error: string | null }>;
+  retryProbe(): Promise<void>;
+  currentEpoch(): number;
+  isCurrent(epoch: number): boolean;
+  runGuarded<T>(epoch: number, work: () => Promise<T>): Promise<GuardedResult<T>>;
+  dispose(): void;
+}
+
+const WORKSPACE_COLUMNS = "id,display_name";
+
+export async function probeAuthorizedWorkspaces(
+  client: DataClientLike,
+): Promise<{ workspaces: WorkspaceRef[]; error: string | null }> {
+  const { data, error } = await client.from("workspaces").select(WORKSPACE_COLUMNS);
+  if (error !== null) {
+    return { workspaces: [], error: error.message };
+  }
+  if (!Array.isArray(data)) {
+    return { workspaces: [], error: "Unexpected workspace response." };
+  }
+  const workspaces: WorkspaceRef[] = [];
+  for (const row of data as readonly unknown[]) {
+    if (typeof row !== "object" || row === null) {
+      continue;
+    }
+    const record = row as Record<string, unknown>;
+    if (typeof record["id"] === "string") {
+      workspaces.push({
+        id: record["id"],
+        displayName: typeof record["display_name"] === "string" ? record["display_name"] : null,
+      });
+    }
+  }
+  return { workspaces, error: null };
+}
+
+function toUserRef(user: { id: string; email?: string | null }): SessionUserRef {
+  return { id: user.id, email: user.email ?? null };
+}
+
+export function createSessionManager(client: SupabaseLike | null): SessionManager {
+  let state: SessionState = { kind: "initializing" };
+  let epoch = 0;
+  let disposed = false;
+  let subscription: { unsubscribe(): void } | null = null;
+  let inflightProbe: { userId: string; promise: Promise<void> } | null = null;
+  const listeners = new Set<(snapshot: SessionSnapshot) => void>();
+
+  function snapshot(): SessionSnapshot {
+    const user =
+      state.kind === "signed-in" || state.kind === "unauthorized" ? state.user : null;
+    const workspaces = state.kind === "signed-in" ? state.workspaces : [];
+    return { state, epoch, user, workspaces };
+  }
+
+  function emit(): void {
+    const snap = snapshot();
+    for (const listener of listeners) {
+      listener(snap);
+    }
+  }
+
+  function setState(next: SessionState, bump: boolean): void {
+    if (bump) {
+      epoch += 1;
+    }
+    state = next;
+    emit();
+  }
+
+  function currentUser(): SessionUserRef | null {
+    return state.kind === "signed-in" || state.kind === "unauthorized" ? state.user : null;
+  }
+
+  // Every terminal transition to signed-out bumps the epoch and invalidates
+  // any in-flight probe, regardless of whether a user was already applied.
+  // During a probe the state is `initializing` and currentUser() is null,
+  // yet a late probe result must never resurrect the cleared identity.
+  function clearIdentity(error: string | null): void {
+    inflightProbe = null;
+    setState({ kind: "signed-out", error }, true);
+  }
+
+  async function runProbe(user: SessionUserRef, probeEpoch: number): Promise<void> {
+    if (client === null) {
+      return;
+    }
+    const { workspaces, error } = await probeAuthorizedWorkspaces(client);
+    if (disposed || probeEpoch !== epoch) {
+      return; // Stale identity: drop the result, never apply it.
+    }
+    if (error !== null) {
+      setState({ kind: "unauthorized", user, reason: "probe-error", error }, false);
+      return;
+    }
+    if (workspaces.length === 0) {
+      setState({ kind: "unauthorized", user, reason: "no-membership", error: null }, false);
+      return;
+    }
+    setState({ kind: "signed-in", user, workspaces }, false);
+  }
+
+  function handleSessionUser(
+    sessionUser: { id: string; email?: string | null },
+    event: string,
+  ): Promise<void> {
+    const user = toUserRef(sessionUser);
+    if (inflightProbe !== null && inflightProbe.userId === user.id) {
+      return inflightProbe.promise;
+    }
+    const existing = currentUser();
+    if (
+      existing !== null &&
+      existing.id === user.id &&
+      (state.kind === "signed-in" || state.kind === "unauthorized")
+    ) {
+      // Same identity already probed (e.g. TOKEN_REFRESHED): no epoch bump,
+      // no re-probe, authorized workspaces stay as they are.
+      void event;
+      return Promise.resolve();
+    }
+    const isNewIdentity = existing === null || existing.id !== user.id;
+    const probeEpoch = isNewIdentity ? epoch + 1 : epoch;
+    if (isNewIdentity) {
+      setState({ kind: "initializing" }, true);
+    }
+    const promise = runProbe(user, probeEpoch).finally(() => {
+      if (inflightProbe !== null && inflightProbe.promise === promise) {
+        inflightProbe = null;
+      }
+    });
+    inflightProbe = { userId: user.id, promise };
+    return promise;
+  }
+
+  function handleAuthEvent(event: string, session: SessionLike | null): void {
+    if (disposed) {
+      return;
+    }
+    if (session === null || session.user === null) {
+      if (event === "SIGNED_OUT" || currentUser() !== null || inflightProbe !== null) {
+        clearIdentity(null);
+      }
+      return;
+    }
+    void handleSessionUser(session.user, event);
+  }
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    getSnapshot() {
+      return snapshot();
+    },
+
+    async init() {
+      if (client === null) {
+        setState({ kind: "config-missing" }, false);
+        return;
+      }
+      if (subscription === null) {
+        subscription = client.auth.onAuthStateChange(handleAuthEvent).data.subscription;
+      }
+      const { data, error } = await client.auth.getSession();
+      if (disposed) {
+        return;
+      }
+      if (error !== null) {
+        clearIdentity(error.message);
+        return;
+      }
+      if (data.session !== null && data.session.user !== null) {
+        await handleSessionUser(data.session.user, "INITIAL_SESSION");
+        return;
+      }
+      if (state.kind === "initializing") {
+        clearIdentity(null);
+      }
+    },
+
+    async signIn(email, password) {
+      if (client === null) {
+        return { error: "Sign-in is not configured." };
+      }
+      const { data, error } = await client.auth.signInWithPassword({ email, password });
+      if (disposed) {
+        return { error: error?.message ?? null };
+      }
+      if (error !== null || data.session === null || data.session.user === null) {
+        const message = error?.message ?? "Sign-in failed.";
+        clearIdentity(message);
+        return { error: message };
+      }
+      await handleSessionUser(data.session.user, "SIGNED_IN");
+      return { error: null };
+    },
+
+    async signOut() {
+      // Clear local identity synchronously first: the epoch bump drops any
+      // in-flight work for the previous identity immediately, before the
+      // network call settles.
+      clearIdentity(null);
+      if (client === null) {
+        return;
+      }
+      const result = await client.auth.signOut();
+      if (result.error !== null) {
+        // auth-js keeps the persisted session when the global logout call
+        // fails (e.g. offline/5xx), and autoRefresh could later resurrect
+        // it via TOKEN_REFRESHED or on reload. Force local removal so the
+        // signed-out state the user sees is actually true.
+        await client.auth.signOut({ scope: "local" });
+      }
+    },
+
+    async refreshSession() {
+      if (client === null) {
+        return { error: "Sign-in is not configured." };
+      }
+      const { data, error } = await client.auth.refreshSession();
+      if (disposed) {
+        return { error: error?.message ?? null };
+      }
+      if (error !== null || data.session === null || data.session.user === null) {
+        const message = error?.message ?? "Session expired. Sign in again.";
+        clearIdentity(message);
+        return { error: message };
+      }
+      await handleSessionUser(data.session.user, "TOKEN_REFRESHED");
+      return { error: null };
+    },
+
+    async retryProbe() {
+      const user = currentUser();
+      if (user === null || client === null) {
+        return;
+      }
+      if (inflightProbe !== null && inflightProbe.userId === user.id) {
+        await inflightProbe.promise;
+        return;
+      }
+      inflightProbe = null;
+      const promise = runProbe(user, epoch).finally(() => {
+        if (inflightProbe !== null && inflightProbe.promise === promise) {
+          inflightProbe = null;
+        }
+      });
+      inflightProbe = { userId: user.id, promise };
+      await promise;
+    },
+
+    currentEpoch() {
+      return epoch;
+    },
+
+    isCurrent(candidate) {
+      return !disposed && candidate === epoch;
+    },
+
+    async runGuarded(candidate, work) {
+      if (disposed || candidate !== epoch) {
+        return { status: "dropped" };
+      }
+      const value = await work();
+      if (disposed || candidate !== epoch) {
+        return { status: "dropped" };
+      }
+      return { status: "ok", value };
+    },
+
+    dispose() {
+      disposed = true;
+      epoch += 1;
+      inflightProbe = null;
+      subscription?.unsubscribe();
+      subscription = null;
+      listeners.clear();
+    },
+  };
+}

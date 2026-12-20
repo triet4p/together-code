@@ -1,0 +1,414 @@
+import { describe, expect, it } from "vitest";
+import {
+  createSessionManager,
+  type AuthClientLike,
+  type SessionManager,
+  type SupabaseLike,
+} from "./session";
+
+interface FakeUser {
+  id: string;
+  email: string;
+  password: string;
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve(value: T): void;
+}
+
+function deferred<T>(): Deferred<T> {
+  const { promise, resolve } = Promise.withResolvers<T>();
+  return { promise, resolve };
+}
+
+const OWNER: FakeUser = { id: "owner-1", email: "owner@example.test", password: "owner-pass" };
+const OTHER: FakeUser = { id: "other-1", email: "other@example.test", password: "other-pass" };
+const NO_ACCESS: FakeUser = {
+  id: "none-1",
+  email: "none@example.test",
+  password: "none-pass",
+};
+
+type ProbeOutcome =
+  | { data: unknown; error: { message: string } | null };
+
+class FakeClient implements SupabaseLike {
+  current: FakeUser | null = null;
+  refreshFails = false;
+  failGlobalSignOut = false;
+  signOutScopes: string[] = [];
+  probeImpl: () => Promise<ProbeOutcome> = async () => this.defaultProbe();
+  private listeners: ((event: string, session: never) => void)[] = [];
+  private workspacesByEmail = new Map<string, unknown[]>();
+
+  constructor(users: readonly FakeUser[]) {
+    for (const user of users) {
+      this.workspacesByEmail.set(user.email, []);
+    }
+  }
+
+  grant(email: string, rows: unknown[]): void {
+    this.workspacesByEmail.set(email, rows);
+  }
+
+  private defaultProbe(): ProbeOutcome {
+    if (this.current === null) {
+      return { data: [], error: null };
+    }
+    return { data: this.workspacesByEmail.get(this.current.email) ?? [], error: null };
+  }
+
+  private sessionFor(user: FakeUser | null) {
+    return user === null
+      ? null
+      : { user: { id: user.id, email: user.email }, access_token: `tok-${user.id}` };
+  }
+
+  private fire(event: string): void {
+    const session = this.sessionFor(this.current) as never;
+    for (const listener of [...this.listeners]) {
+      listener(event, session);
+    }
+  }
+
+  fireTokenRefreshed(): void {
+    this.fire("TOKEN_REFRESHED");
+  }
+
+  expireSessionExternally(): void {
+    this.current = null;
+    this.fire("SIGNED_OUT");
+  }
+
+  auth: AuthClientLike = {
+    getSession: async () => ({
+      data: { session: this.sessionFor(this.current) },
+      error: null,
+    }),
+    signInWithPassword: async ({ email, password }) => {
+      const match = [OWNER, OTHER, NO_ACCESS].find(
+        (candidate) => candidate.email === email && candidate.password === password,
+      );
+      if (match === undefined) {
+        return {
+          data: { session: null, user: null },
+          error: { message: "Invalid login credentials" },
+        };
+      }
+      this.current = match;
+      this.fire("SIGNED_IN");
+      return {
+        data: {
+          session: this.sessionFor(match),
+          user: { id: match.id, email: match.email },
+        },
+        error: null,
+      };
+    },
+    signOut: async (options?: { scope?: "global" | "local" | "others" }) => {
+      const scope = options?.scope ?? "global";
+      this.signOutScopes.push(scope);
+      if (scope === "global" && this.failGlobalSignOut) {
+        // Mirrors auth-js: a failed global logout keeps the persisted
+        // session and fires no event.
+        return { error: { message: "logout failed" } };
+      }
+      this.current = null;
+      this.fire("SIGNED_OUT");
+      return { error: null };
+    },
+    refreshSession: async () => {
+      if (this.refreshFails || this.current === null) {
+        return { data: { session: null }, error: { message: "Refresh token revoked" } };
+      }
+      this.fire("TOKEN_REFRESHED");
+      return { data: { session: this.sessionFor(this.current) }, error: null };
+    },
+    onAuthStateChange: (callback) => {
+      this.listeners.push(callback as (event: string, session: never) => void);
+      return { data: { subscription: { unsubscribe: () => undefined } } };
+    },
+  };
+
+  from(_table: string) {
+    return {
+      select: async (_columns: string) => this.probeImpl(),
+    };
+  }
+}
+
+function setup(): { client: FakeClient; manager: SessionManager } {
+  const client = new FakeClient([OWNER, OTHER, NO_ACCESS]);
+  client.grant(OWNER.email, [{ id: "ws-a", display_name: "Alpha" }]);
+  client.grant(OTHER.email, [{ id: "ws-b", display_name: "Beta" }]);
+  const manager = createSessionManager(client);
+  return { client, manager };
+}
+
+describe("session state machine", () => {
+  it("starts signed-out with no session", async () => {
+    const { manager } = setup();
+    await manager.init();
+    const snap = manager.getSnapshot();
+    expect(snap.state).toEqual({ kind: "signed-out", error: null });
+    expect(snap.user).toBeNull();
+    expect(snap.workspaces).toEqual([]);
+  });
+
+  it("restores a persisted session on init and probes membership", async () => {
+    const { client, manager } = setup();
+    client.current = OWNER;
+    await manager.init();
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-in");
+    expect(snap.user?.email).toBe(OWNER.email);
+    expect(snap.workspaces).toEqual([{ id: "ws-a", displayName: "Alpha" }]);
+  });
+
+  it("signs in an authorized owner into signed-in with probed workspaces", async () => {
+    const { manager } = setup();
+    await manager.init();
+    const epochBefore = manager.currentEpoch();
+    const result = await manager.signIn(OWNER.email, OWNER.password);
+    expect(result.error).toBeNull();
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-in");
+    expect(snap.workspaces.map((w) => w.id)).toEqual(["ws-a"]);
+    expect(snap.epoch).toBeGreaterThan(epochBefore);
+    expect(manager.isCurrent(snap.epoch)).toBe(true);
+  });
+
+  it("wrong password returns an error and stays signed-out", async () => {
+    const { manager } = setup();
+    await manager.init();
+    const result = await manager.signIn(OWNER.email, "wrong-password");
+    expect(result.error).toBe("Invalid login credentials");
+    const snap = manager.getSnapshot();
+    expect(snap.state).toEqual({ kind: "signed-out", error: "Invalid login credentials" });
+    expect(snap.user).toBeNull();
+  });
+
+  it("authorized-session user with zero memberships lands in unauthorized", async () => {
+    const { manager } = setup();
+    await manager.init();
+    await manager.signIn(NO_ACCESS.email, NO_ACCESS.password);
+    const snap = manager.getSnapshot();
+    expect(snap.state).toEqual({
+      kind: "unauthorized",
+      user: { id: NO_ACCESS.id, email: NO_ACCESS.email },
+      reason: "no-membership",
+      error: null,
+    });
+    expect(snap.workspaces).toEqual([]);
+  });
+
+  it("probe failure is unauthorized with probe-error, not signed-in", async () => {
+    const { client, manager } = setup();
+    client.probeImpl = async () => ({ data: null, error: { message: "network down" } });
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("unauthorized");
+    if (snap.state.kind === "unauthorized") {
+      expect(snap.state.reason).toBe("probe-error");
+      expect(snap.state.error).toBe("network down");
+    }
+    expect(snap.workspaces).toEqual([]);
+  });
+
+  it("sign-out clears identity, bumps epoch, and drops in-flight guarded work", async () => {
+    const { manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    const signedIn = manager.getSnapshot();
+    expect(signedIn.state.kind).toBe("signed-in");
+
+    const slow = deferred<string>();
+    const guarded = manager.runGuarded(signedIn.epoch, () => slow.promise);
+    await manager.signOut();
+    slow.resolve("stale-workspace-data");
+
+    await expect(guarded).resolves.toEqual({ status: "dropped" });
+    const after = manager.getSnapshot();
+    expect(after.state).toEqual({ kind: "signed-out", error: null });
+    expect(after.user).toBeNull();
+    expect(after.workspaces).toEqual([]);
+    expect(after.epoch).toBeGreaterThan(signedIn.epoch);
+    expect(manager.isCurrent(signedIn.epoch)).toBe(false);
+  });
+
+  it("runGuarded returns the value when the epoch never changes", async () => {
+    const { manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    const result = await manager.runGuarded(manager.currentEpoch(), async () => "fresh");
+    expect(result).toEqual({ status: "ok", value: "fresh" });
+  });
+
+  it("a slow probe resolving after sign-out never restores the prior identity", async () => {
+    const { client, manager } = setup();
+    const slowProbe = deferred<ProbeOutcome>();
+    client.probeImpl = () => slowProbe.promise;
+    await manager.init();
+
+    const signingIn = manager.signIn(OWNER.email, OWNER.password);
+    // Let the sign-in land and the probe start, then sign out mid-probe.
+    await Promise.resolve();
+    await Promise.resolve();
+    await manager.signOut();
+    slowProbe.resolve({ data: [{ id: "ws-a", display_name: "Alpha" }], error: null });
+    await signingIn;
+
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-out");
+    expect(snap.user).toBeNull();
+    expect(snap.workspaces).toEqual([]);
+  });
+
+  it("SIGNED_OUT event during a probe drops the late probe and advances the epoch", async () => {
+    const { client, manager } = setup();
+    const slowProbe = deferred<ProbeOutcome>();
+    client.probeImpl = () => slowProbe.promise;
+    await manager.init();
+
+    const signingIn = manager.signIn(OWNER.email, OWNER.password);
+    for (let i = 0; i < 5; i += 1) {
+      await Promise.resolve();
+    }
+    // Probe in flight: state is initializing and no user is applied yet.
+    expect(manager.getSnapshot().state.kind).toBe("initializing");
+    const epochDuringProbe = manager.currentEpoch();
+
+    client.expireSessionExternally();
+    const afterEvent = manager.getSnapshot();
+    expect(afterEvent.state.kind).toBe("signed-out");
+    expect(afterEvent.epoch).toBeGreaterThan(epochDuringProbe);
+
+    slowProbe.resolve({ data: [{ id: "ws-a", display_name: "Alpha" }], error: null });
+    await signingIn;
+
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-out");
+    expect(snap.user).toBeNull();
+    expect(snap.workspaces).toEqual([]);
+    expect(snap.epoch).toBe(afterEvent.epoch);
+  });
+
+  it("failed global sign-out falls back to local removal and cannot resurrect", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    const signedInEpoch = manager.currentEpoch();
+
+    client.failGlobalSignOut = true;
+    await manager.signOut();
+
+    expect(client.signOutScopes).toEqual(["global", "local"]);
+    expect(client.current).toBeNull();
+    let snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-out");
+    expect(snap.user).toBeNull();
+    expect(snap.epoch).toBeGreaterThan(signedInEpoch);
+
+    // A later TOKEN_REFRESHED (no persisted session) must not restore.
+    client.fireTokenRefreshed();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(manager.getSnapshot().state.kind).toBe("signed-out");
+
+    // Reload-equivalent: a fresh manager over the same storage stays out.
+    const reloaded = createSessionManager(client);
+    await reloaded.init();
+    snap = reloaded.getSnapshot();
+    expect(snap.state.kind).toBe("signed-out");
+    expect(snap.user).toBeNull();
+    expect(snap.workspaces).toEqual([]);
+    reloaded.dispose();
+    manager.dispose();
+  });
+
+  it("user switch bumps the epoch and replaces authorized workspaces", async () => {
+    const { manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    const firstEpoch = manager.currentEpoch();
+    await manager.signIn(OTHER.email, OTHER.password);
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-in");
+    expect(snap.user?.email).toBe(OTHER.email);
+    expect(snap.workspaces.map((w) => w.id)).toEqual(["ws-b"]);
+    expect(snap.epoch).toBeGreaterThan(firstEpoch);
+    expect(manager.isCurrent(firstEpoch)).toBe(false);
+  });
+
+  it("token refresh for the same identity keeps epoch and workspaces", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    const before = manager.getSnapshot();
+    client.fireTokenRefreshed();
+    await Promise.resolve();
+    const result = await manager.refreshSession();
+    expect(result.error).toBeNull();
+    const after = manager.getSnapshot();
+    expect(after.epoch).toBe(before.epoch);
+    expect(after.state.kind).toBe("signed-in");
+    expect(after.workspaces.map((w) => w.id)).toEqual(["ws-a"]);
+  });
+
+  it("refresh failure ends signed-out with no prior identity data", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    const signedInEpoch = manager.currentEpoch();
+    client.refreshFails = true;
+    const result = await manager.refreshSession();
+    expect(result.error).toBe("Refresh token revoked");
+    const snap = manager.getSnapshot();
+    expect(snap.state).toEqual({ kind: "signed-out", error: "Refresh token revoked" });
+    expect(snap.user).toBeNull();
+    expect(snap.workspaces).toEqual([]);
+    expect(snap.epoch).toBeGreaterThan(signedInEpoch);
+  });
+
+  it("retryProbe recovers a probe-error once the probe succeeds", async () => {
+    const { client, manager } = setup();
+    client.probeImpl = async () => ({ data: null, error: { message: "network down" } });
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    expect(manager.getSnapshot().state.kind).toBe("unauthorized");
+
+    client.probeImpl = async () => ({
+      data: [{ id: "ws-a", display_name: "Alpha" }],
+      error: null,
+    });
+    await manager.retryProbe();
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-in");
+    expect(snap.workspaces.map((w) => w.id)).toEqual(["ws-a"]);
+  });
+
+  it("dispose invalidates the epoch and unsubscribes", async () => {
+    const { manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    const epoch = manager.currentEpoch();
+    manager.dispose();
+    expect(manager.isCurrent(epoch)).toBe(false);
+    await expect(manager.runGuarded(epoch, async () => 1)).resolves.toEqual({
+      status: "dropped",
+    });
+  });
+});
+
+describe("config-missing manager", () => {
+  it("reports config-missing and refuses sign-in without a client", async () => {
+    const manager = createSessionManager(null);
+    await manager.init();
+    expect(manager.getSnapshot().state).toEqual({ kind: "config-missing" });
+    await expect(manager.signIn(OWNER.email, OWNER.password)).resolves.toEqual({
+      error: "Sign-in is not configured.",
+    });
+  });
+});
