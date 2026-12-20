@@ -47,6 +47,12 @@ export interface FakeDaemon {
     unregisterBodies: Record<string, unknown>[];
     order: string[];
     authHeaders: (string | undefined)[];
+    /** Task ids requested via GET /tasks/:id, in order. */
+    taskGetIds: number[];
+    /** Task ids patched via PATCH /tasks/:id, in order. */
+    taskPatchIds: number[];
+    /** Bodies received via PATCH /tasks/:id, in order. */
+    taskPatchBodies: Record<string, unknown>[];
   };
   /** Queue one poll batch (envelopes as plain {seq,event_id,kind,payload}). */
   enqueuePollBatch: (envelopes: unknown[]) => void;
@@ -72,6 +78,9 @@ export async function startFakeDaemon(
     unregisterBodies: [],
     order: [],
     authHeaders: [],
+    taskGetIds: [],
+    taskPatchIds: [],
+    taskPatchBodies: [],
   };
   const pollBatches: unknown[][] = [];
 
@@ -202,6 +211,40 @@ export async function startFakeDaemon(
       }
       if (req.method === "GET" && url === "/tasks") {
         send(200, { tasks: [] });
+        return;
+      }
+      const taskMatch = /^\/tasks\/(\d+)$/.exec(url);
+      if (taskMatch !== null && (req.method === "GET" || req.method === "PATCH")) {
+        const id = Number(taskMatch[1]);
+        const row: Record<string, unknown> = {
+          id,
+          workspace_id: workspaceId,
+          plan_id: 5,
+          title: `task-${id}`,
+          state: "in_progress",
+          assignee_agent_id: null,
+          blocked_reason: null,
+          blocked_next_action: null,
+          evidence_link: null,
+          evidence_ref_id: null,
+          evidence_digest: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        };
+        if (req.method === "GET") {
+          calls.taskGetIds.push(id);
+        } else {
+          calls.taskPatchIds.push(id);
+          const patchBody =
+            body !== null && typeof body === "object" && !Array.isArray(body)
+              ? (body as Record<string, unknown>)
+              : {};
+          calls.taskPatchBodies.push(patchBody);
+          if (typeof patchBody["state"] === "string") {
+            row["state"] = patchBody["state"];
+          }
+        }
+        send(200, row);
         return;
       }
       send(404, { error: "not found" });

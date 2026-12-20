@@ -28,6 +28,22 @@
 //     It is typed optional here because presence is per-host; the
 //     inbox job uses it whenever the host provides it and falls back
 //     to an equivalent process-side loop only when absent.
+//   - Compaction hooks exist in 19.8.3 (binary event schemas
+//     `AutoCompactionStartEvent`/`AutoCompactionEndEvent`/
+//     `ManualCompactionStartEvent`/`ManualCompactionEndEvent`/
+//     `CompactionResult`, and `omp://extensions.md`): `session_before_compact`
+//     delivers `{preparation, branchEntries, customInstructions, signal}` and
+//     accepts `{cancel?, compaction?}`; `auto_compaction_start` delivers
+//     `{reason, action}`, `auto_compaction_end` delivers `{action, result?,
+//     aborted, willRetry, errorMessage?, skipped?}` (result carries summary
+//     text — typed opaque here and never read by this bridge).
+//   - `pi.appendEntry(customType, data)` exists in 19.8.3 (documented
+//     `ExtensionAPI`; the binary wires it to
+//     `sessionManager.appendCustomEntry`, persisting a
+//     `{type: "custom", customType, data}` session entry). It is the
+//     retention surface compaction handling uses for ids; it throws when
+//     the host has no append handler wired, so it is typed optional and
+//     callers degrade to in-process retention.
 
 /** Options for `pi.sendUserMessage` (installed `SendUserMessageOptions`). */
 export interface SendUserMessageOptionsLike {
@@ -56,7 +72,13 @@ export interface AsyncJobStartOptionsLike {
 export interface ExtensionContextLike {
   cwd: string;
   agent: { kind: string };
-  sessionManager: { getSessionId(): string };
+  sessionManager: {
+    getSessionId(): string;
+    /** Branch entry listing, when the host exposes one (restore read). */
+    getBranch?: () => unknown;
+    /** Full entry listing, when the host exposes one (restore read). */
+    getEntries?: () => unknown;
+  };
   ui?: {
     notify?: (message: string, level?: string) => void;
   };
@@ -118,10 +140,78 @@ export type SessionShutdownHandler = (
   ctx: ExtensionContextLike,
 ) => Promise<void> | void;
 
+/** `session_before_compact` event (installed 19.8.3 payload; preparation/branchEntries stay opaque). */
+export interface SessionBeforeCompactEventLike {
+  type: "session_before_compact";
+  preparation?: unknown;
+  branchEntries?: unknown;
+  customInstructions?: string | null;
+  signal?: AbortSignal;
+}
+
+export type SessionBeforeCompactHandler = (
+  event: SessionBeforeCompactEventLike,
+  ctx: ExtensionContextLike,
+) => Promise<void> | void;
+
+/** `auto_compaction_start` event (installed 19.8.3 payload). */
+export interface AutoCompactionStartEventLike {
+  type: "auto_compaction_start";
+  reason?: string;
+  action?: string;
+}
+
+/**
+ * `auto_compaction_end` event (installed 19.8.3 payload). `result` is a
+ * compaction result carrying summary text; it is opaque here because
+ * this bridge never reads, retains, or forwards it.
+ */
+export interface AutoCompactionEndEventLike {
+  type: "auto_compaction_end";
+  action?: string;
+  result?: unknown;
+  aborted?: boolean;
+  willRetry?: boolean;
+  errorMessage?: string;
+  skipped?: boolean;
+}
+
+/** `manual_compaction_start` event (installed 19.8.3 payload). */
+export interface ManualCompactionStartEventLike {
+  type: "manual_compaction_start";
+  mode?: string;
+}
+
+/** `manual_compaction_end` event (installed 19.8.3 payload); `result` opaque as above. */
+export interface ManualCompactionEndEventLike {
+  type: "manual_compaction_end";
+  result?: unknown;
+  aborted?: boolean;
+  skipped?: boolean;
+  errorMessage?: string;
+}
+
+export type CompactionStatusHandler<E = unknown> = (
+  event: E,
+  ctx: ExtensionContextLike,
+) => Promise<void> | void;
+
 export interface ExtensionAPILike {
   on(event: "session_start", handler: SessionStartHandler): void;
   on(event: "session_shutdown", handler: SessionShutdownHandler): void;
+  on(event: "session_before_compact", handler: SessionBeforeCompactHandler): void;
+  on(event: "auto_compaction_start", handler: CompactionStatusHandler<AutoCompactionStartEventLike>): void;
+  on(event: "auto_compaction_end", handler: CompactionStatusHandler<AutoCompactionEndEventLike>): void;
+  on(event: "manual_compaction_start", handler: CompactionStatusHandler<ManualCompactionStartEventLike>): void;
+  on(event: "manual_compaction_end", handler: CompactionStatusHandler<ManualCompactionEndEventLike>): void;
   registerTool(definition: ToolDefinitionLike): void;
+  /**
+   * Persist a `{type: "custom", customType, data}` session entry (the
+   * compaction-retention surface). Present in installed 19.8.3; optional
+   * in this slice because a host without an append handler throws when
+   * called, and callers must degrade to in-process retention.
+   */
+  appendEntry?: (customType: string, data: unknown) => void;
   zod?: ZodLike;
   /**
    * The only OMP injection path the inbox job uses. Optional in this

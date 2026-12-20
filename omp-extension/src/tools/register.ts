@@ -48,7 +48,25 @@ export const TC_TOOL_NAMES = [
   "tc_ask",
 ] as const;
 
-export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk): void {
+/** Optional tool-binding dependencies. */
+export interface RegisterTcToolsOptions {
+  /**
+   * The owning session's retained task id, consulted only when a call
+   * omits `task_id`. Explicit ids always win and behave exactly as
+   * before; with no retained task the call fails service-side validation
+   * without any daemon call, exactly like a missing required id did.
+   */
+  defaultTaskId?: () => number | undefined;
+}
+
+export function registerTcTools(
+  pi: ExtensionAPILike,
+  tools: TcTools,
+  ask: TcAsk,
+  opts: RegisterTcToolsOptions = {},
+): void {
+  const resolveTaskId = (p: Record<string, unknown>): number | undefined =>
+    num(p, "task_id") ?? opts.defaultTaskId?.();
   const z: ZodLike | undefined = pi.zod;
   const optStr = (): unknown => (z !== undefined ? z.string().optional() : undefined);
   const optNum = (): unknown => (z !== undefined ? z.number().int().optional() : undefined);
@@ -133,11 +151,12 @@ export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk
   pi.registerTool({
     name: "tc_task_get",
     label: "Together-code: get task",
-    description: "Read one task by id from the bound workspace.",
-    parameters: schema({ task_id: reqNum() }),
+    description:
+      "Read one task by id from the bound workspace. `task_id` may be omitted only when this session has a retained task (it then defaults to that task).",
+    parameters: schema({ task_id: optNum() }),
     execute: async (_id, rawParams) => {
       const p = asRecord(rawParams);
-      const task = await tools.getTask(num(p, "task_id") as number);
+      const task = await tools.getTask(resolveTaskId(p) as number);
       return result({ task });
     },
   });
@@ -146,9 +165,9 @@ export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk
     name: "tc_task_update",
     label: "Together-code: update task",
     description:
-      "Patch one task via the daemon (single guarded PATCH; transitions validated daemon-side). Only provided fields are sent; empty evidence/assignee values clear them.",
+      "Patch one task via the daemon (single guarded PATCH; transitions validated daemon-side). Only provided fields are sent; empty evidence/assignee values clear them. `task_id` may be omitted only when this session has a retained task (it then defaults to that task).",
     parameters: schema({
-      task_id: reqNum(),
+      task_id: optNum(),
       title: optStr(),
       state: taskState(),
       plan_id: optNum(),
@@ -162,7 +181,7 @@ export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk
     execute: async (_id, rawParams) => {
       const p = asRecord(rawParams);
       const out = await tools.updateTask({
-        taskId: num(p, "task_id") as number,
+        taskId: resolveTaskId(p) as number,
         ...(str(p, "title") !== undefined ? { title: str(p, "title") } : {}),
         ...(str(p, "state") !== undefined ? { state: str(p, "state") } : {}),
         ...(num(p, "plan_id") !== undefined ? { planId: num(p, "plan_id") } : {}),
@@ -191,9 +210,9 @@ export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk
     name: "tc_task_done",
     label: "Together-code: close task as done",
     description:
-      "Close an in_review task with one guarded PATCH (state=done plus evidence references only). Call once immediately before the final message; illegal transitions are rejected by the daemon.",
+      "Close an in_review task with one guarded PATCH (state=done plus evidence references only). Call once immediately before the final message; illegal transitions are rejected by the daemon. `task_id` may be omitted only when this session has a retained task (it then defaults to that task).",
     parameters: schema({
-      task_id: reqNum(),
+      task_id: optNum(),
       evidence_link: optStr(),
       evidence_ref_id: optStr(),
       evidence_digest: optStr(),
@@ -201,7 +220,7 @@ export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk
     execute: async (_id, rawParams) => {
       const p = asRecord(rawParams);
       const out = await tools.taskDone({
-        taskId: num(p, "task_id") as number,
+        taskId: resolveTaskId(p) as number,
         ...(str(p, "evidence_link") !== undefined ? { evidenceLink: str(p, "evidence_link") } : {}),
         ...(str(p, "evidence_ref_id") !== undefined
           ? { evidenceRefId: str(p, "evidence_ref_id") }
@@ -218,16 +237,16 @@ export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk
     name: "tc_block",
     label: "Together-code: block task",
     description:
-      "Block a task in one PATCH with state=blocked, blocked_reason and blocked_next_action together. Missing or empty reason/next action fails without any daemon write.",
+      "Block a task in one PATCH with state=blocked, blocked_reason and blocked_next_action together. Missing or empty reason/next action fails without any daemon write. `task_id` may be omitted only when this session has a retained task (it then defaults to that task).",
     parameters: schema({
-      task_id: reqNum(),
+      task_id: optNum(),
       blocked_reason: reqStr(),
       blocked_next_action: reqStr(),
     }),
     execute: async (_id, rawParams) => {
       const p = asRecord(rawParams);
       const out = await tools.blockTask({
-        taskId: num(p, "task_id") as number,
+        taskId: resolveTaskId(p) as number,
         blockedReason: str(p, "blocked_reason") ?? "",
         blockedNextAction: str(p, "blocked_next_action") ?? "",
       });
@@ -253,11 +272,12 @@ export function registerTcTools(pi: ExtensionAPILike, tools: TcTools, ask: TcAsk
   pi.registerTool({
     name: "tc_task_dependencies_list",
     label: "Together-code: list task dependencies",
-    description: "List dependency edges of one task.",
-    parameters: schema({ task_id: reqNum() }),
+    description:
+      "List dependency edges of one task. `task_id` may be omitted only when this session has a retained task (it then defaults to that task).",
+    parameters: schema({ task_id: optNum() }),
     execute: async (_id, rawParams) => {
       const p = asRecord(rawParams);
-      const out = await tools.listDependencies(num(p, "task_id") as number);
+      const out = await tools.listDependencies(resolveTaskId(p) as number);
       return result({ dependencies: out.dependencies });
     },
   });

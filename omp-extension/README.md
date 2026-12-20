@@ -83,12 +83,12 @@ Entry states for create are `pending`, `ready`, `blocked`.
 |---|---|---|---|
 | `tc_task_create` | `title` (required), optional `state`, `plan_id`, `assignee_agent_id`, `blocked_reason`, `blocked_next_action`, `evidence_link`, `evidence_ref_id`, `evidence_digest` | `{task, reconciliation}` (`reconciliation: "applied"`) | daemon validation/conflict/upstream; see uncertain-write note below |
 | `tc_task_list` | optional `state`, `assignee_agent_id`, `plan_id`, `limit` | `{tasks}` | validation/not_found/upstream/unreachable |
-| `tc_task_get` | `task_id` | `{task}` | validation/not_found/upstream/unreachable |
-| `tc_task_update` | `task_id` plus any of `title`, `state`, `plan_id`, `assignee_agent_id`, `blocked_reason`, `blocked_next_action`, `evidence_link`, `evidence_ref_id`, `evidence_digest` (only provided fields are sent; empty evidence/assignee clears) | `{task, reconciliation}` | illegal transitions surface the daemon 409 verbatim — never auto-stepped; empty patch fails pre-flight with no daemon call |
-| `tc_task_done` | `task_id`, optional `evidence_link`, `evidence_ref_id`, `evidence_digest` (references only) | `{task, reconciliation}` with `state=done` | one guarded PATCH (`in_review → done`); illegal hops are rejected, never retried through intermediate states |
-| `tc_block` | `task_id`, `blocked_reason`, `blocked_next_action` (both required, non-empty) | `{task, reconciliation}` with `state=blocked` | missing/empty reason or next action fails pre-flight with **zero** daemon calls |
+| `tc_task_get` | `task_id` (optional; defaults to the session's retained task — see Compaction below) | `{task}` | validation/not_found/upstream/unreachable |
+| `tc_task_update` | `task_id` (optional; defaults as above) plus any of `title`, `state`, `plan_id`, `assignee_agent_id`, `blocked_reason`, `blocked_next_action`, `evidence_link`, `evidence_ref_id`, `evidence_digest` (only provided fields are sent; empty evidence/assignee clears) | `{task, reconciliation}` | illegal transitions surface the daemon 409 verbatim — never auto-stepped; empty patch fails pre-flight with no daemon call |
+| `tc_task_done` | `task_id` (optional; defaults as above), optional `evidence_link`, `evidence_ref_id`, `evidence_digest` (references only) | `{task, reconciliation}` with `state=done` | one guarded PATCH (`in_review → done`); illegal hops are rejected, never retried through intermediate states |
+| `tc_block` | `task_id` (optional; defaults as above), `blocked_reason`, `blocked_next_action` (both required, non-empty) | `{task, reconciliation}` with `state=blocked` | missing/empty reason or next action fails pre-flight with **zero** daemon calls |
 | `tc_task_dependency_add` | `task_id`, `depends_on_task_id` | `{dependency, reconciliation}` | daemon rejects self-edges, duplicates and cycles (409) |
-| `tc_task_dependencies_list` | `task_id` | `{dependencies}` | validation/not_found/upstream/unreachable |
+| `tc_task_dependencies_list` | `task_id` (optional; defaults as above) | `{dependencies}` | validation/not_found/upstream/unreachable |
 | `tc_workspace_get` | — | `{workspace}` | upstream/unreachable |
 | `tc_plans_list` | optional `status` (`active`/`archived`), `limit` | `{plans}` | validation/upstream/unreachable |
 | `tc_plan_get` | `plan_id` | `{plan}` | validation/not_found/upstream/unreachable |
@@ -220,6 +220,63 @@ registered under their own session ids, so each one beats its own row.
   task state change — heartbeat/shutdown paths call only the
   agents/sessions endpoints and write no task rows.
 
+## Compaction and coordination-context retention
+
+OMP compaction replaces model-visible context; it does not restart
+extensions or change the session id. This extension keeps the session's
+active coordination ids — workspace id, plan id, and the last task id the
+session loaded or acted on (`tc_task_create` result, `tc_task_get`,
+`tc_task_update`, `tc_task_done`, `tc_block`, `tc_task_dependency_add`) —
+in the per-session record (`src/session/compaction.ts`), which compaction
+does not clear. Nothing is bound until a tool actually touches a task:
+an unbound session retains nothing and invents no ids.
+
+- **Retention at compaction:** the `session_before_compact` handler
+  persists a snapshot of the bound ids — `sessionId`, `workspaceId`,
+  `planId`, `taskId`, nothing else — through OMP's supported custom-entry
+  surface (`pi.appendEntry`, which the host persists as a
+  `{type: "custom", customType, data}` session entry). Custom entries are
+  local session state, not model messages and not daemon traffic: no
+  transcript text and no compaction summary are written, and nothing is
+  sent upstream (there is no retention endpoint, by design). The handler
+  never cancels the compaction and never supplies a replacement summary;
+  the host compactor runs untouched. If the host has no working
+  `appendEntry`, the in-process record still carries the ids for the
+  next turn in this process.
+- **Restore:** on `session_start` (initial start, resume, or same-session
+  restart) the record re-adopts the latest persisted snapshot from the
+  session's entry listing when the host exposes one, but only when the
+  snapshot's session id matches this session and — when both sides know
+  it — its workspace id matches too. Retained context therefore never
+  crosses session or workspace boundaries, and a malformed or foreign
+  latest snapshot blocks adoption instead of falling back to an older
+  one.
+- **Defaulting after compaction:** `tc_task_get`, `tc_task_update`,
+  `tc_task_done`, `tc_block`, and `tc_task_dependencies_list` accept an
+  omitted `task_id`, defaulting to the session's retained task, so a
+  post-compaction coordination action targets the original task.
+  Explicit ids always win and rebind the retained task on success. With
+  no retained task, an omitted id fails validation exactly as a missing
+  required id did — pre-flight, with zero daemon calls. Every other tool
+  contract is unchanged; the daemon remains authoritative for all
+  validation and transitions.
+- **Status events:** `auto_compaction_start` / `auto_compaction_end`
+  (and the `manual_compaction_*` counterparts) are observed and recorded
+  locally as scalar status (kind, reason/action/mode, aborted,
+  will-retry, skipped, whether an error was present) plus a log line.
+  The compaction result and error text are never read, retained, or
+  forwarded. Status handling never wakes the model (no
+  `sendUserMessage`), never re-registers the session, and never calls
+  the daemon — the session id and registration are unchanged by
+  compaction.
+
+Fixture tests (`test/unit/compaction.test.ts`) prove this extension-side
+continuity through a simulated compaction cycle against the localhost
+daemon double. They do not by themselves prove that a real host
+compaction retains model-visible context; that is verified by driving a
+documented real compaction command (and a controlled automatic
+compaction for the status events) in a live session.
+
 ## Daemon binary discovery
 
 The launcher resolves the daemon binary in this order:
@@ -245,8 +302,11 @@ npm test
 Unit tests cover discovery parsing/validation, identity-mismatch rejection,
 auth-header use (fake token against a localhost daemon double), concurrent
 ensure convergence with a fake spawner, role mapping, the
-registration-failure-vs-healthy-listener distinction, and per-session
+registration-failure-vs-healthy-listener distinction, per-session
 lifecycle (heartbeat cadence/identity, child isolation, replacement
 drain, explicit-offline shutdown, unregister fallback, unreachable
-honesty) against fake transports and the localhost daemon double. They
-need no real daemon, OMP session, or cloud credential.
+honesty), and compaction retention (id snapshots through the
+custom-entry surface, omitted-id defaulting to the retained task,
+unbound-session emptiness, status-event isolation, session/workspace
+boundary guards) against fake transports and the localhost daemon
+double. They need no real daemon, OMP session, or cloud credential.

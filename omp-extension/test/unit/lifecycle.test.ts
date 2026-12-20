@@ -556,8 +556,8 @@ function fakePi(): FakePi {
   const handlers = new Map<string, Handler>();
   const tools = new Map<string, ToolDefinitionLike>();
   const sent: { text: string; attribution?: string }[] = [];
-  const pi: ExtensionAPILike = {
-    on(event: "session_start" | "session_shutdown", handler: Handler) {
+  const piImpl = {
+    on(event: string, handler: Handler) {
       handlers.set(event, handler);
     },
     registerTool(definition: ToolDefinitionLike) {
@@ -567,6 +567,10 @@ function fakePi(): FakePi {
       sent.push({ text: content, ...(options?.attribution !== undefined ? { attribution: options.attribution } : {}) });
     },
   };
+  // Fixture boundary: one name-keyed handler registry stands in for all
+  // ExtensionAPI overloads; stored handlers are invoked only with plain
+  // event objects by these tests, so the cast is sound at this seam.
+  const pi = piImpl as unknown as ExtensionAPILike;
   return { pi, handlers, tools, sent };
 }
 

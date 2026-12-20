@@ -17,6 +17,15 @@
 import { defaultLogger } from "./src/daemon/launcher.js";
 import { startInboxJob, type InboxJobHandle } from "./src/inbox/job.js";
 import {
+  createCoordinationContext,
+  handleCompactionStatus,
+  handleSessionBeforeCompact,
+  noteTaskActivity,
+  restoreFromSessionManager,
+  retainedTaskId,
+  type CoordinationContextState,
+} from "./src/session/compaction.js";
+import {
   startSessionHeartbeat,
   teardownSessionLifecycle,
   type SessionHeartbeatHandle,
@@ -39,6 +48,8 @@ export interface SessionRecord {
   job: InboxJobHandle | null;
   /** Per-session heartbeat loop (every registered session; null after teardown). */
   lifecycle: SessionHeartbeatHandle | null;
+  /** Retained coordination ids for this session (survives compaction). */
+  coordination: CoordinationContextState;
 }
 
 /** Optional factory deps (OMP passes only `pi`; tests/harnesses may scale the beat). */
@@ -87,9 +98,16 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
   // Tools resolve the daemon through the OWNING session's binding, so
   // each call re-ensures/registers that session before use and a
   // child session's lifecycle cannot break the main session's tools.
+  // Successful task touches retain that task as this session's active
+  // coordination context, and omitted-id calls default to it (explicit
+  // ids always win; see registerTcTools).
   registerTcTools(
     pi,
-    new TcTools(async () => ownBinding().getClient()),
+    new TcTools(async () => ownBinding().getClient(), {
+      onTaskActivity: (activity) => {
+        if (own.record !== null) noteTaskActivity(own.record.coordination, activity);
+      },
+    }),
     new TcAsk(
       async () => ownBinding().getClient(),
       () =>
@@ -97,7 +115,45 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
           ? null
           : { sessionId: own.record.binding.sessionId, role: own.record.binding.role },
     ),
+    {
+      defaultTaskId: () =>
+        own.record === null ? undefined : retainedTaskId(own.record.coordination),
+    },
   );
+  // Compaction handling is bound to the OWNING session's record: a
+  // compaction event for another session (or before session_start) is
+  // ignored here, so retained ids can never cross session boundaries.
+  const ownRecordFor = (ctxSessionId: string): SessionRecord | null =>
+    own.record !== null && own.record.sessionId === ctxSessionId ? own.record : null;
+  pi.on("session_before_compact", (event, ctx) => {
+    const record = ownRecordFor(ctx.sessionManager.getSessionId());
+    if (record === null) return;
+    handleSessionBeforeCompact(record.coordination, event, {
+      appendEntry:
+        pi.appendEntry === undefined
+          ? undefined
+          : (customType, data) => pi.appendEntry?.(customType, data),
+      logger: defaultLogger,
+    });
+  });
+  // Status-only: observe and log locally. Never wakes the model, never
+  // re-registers, never calls the daemon.
+  pi.on("auto_compaction_start", (event, ctx) => {
+    const record = ownRecordFor(ctx.sessionManager.getSessionId());
+    if (record !== null) handleCompactionStatus(record.coordination, event, defaultLogger);
+  });
+  pi.on("auto_compaction_end", (event, ctx) => {
+    const record = ownRecordFor(ctx.sessionManager.getSessionId());
+    if (record !== null) handleCompactionStatus(record.coordination, event, defaultLogger);
+  });
+  pi.on("manual_compaction_start", (event, ctx) => {
+    const record = ownRecordFor(ctx.sessionManager.getSessionId());
+    if (record !== null) handleCompactionStatus(record.coordination, event, defaultLogger);
+  });
+  pi.on("manual_compaction_end", (event, ctx) => {
+    const record = ownRecordFor(ctx.sessionManager.getSessionId());
+    if (record !== null) handleCompactionStatus(record.coordination, event, defaultLogger);
+  });
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     try {
@@ -119,9 +175,35 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
           logger: defaultLogger,
         });
       }
-      const record: SessionRecord = { sessionId, binding, job: null, lifecycle: null };
+      const coordination = createCoordinationContext(
+        sessionId,
+        binding.registration?.workspaceId ?? null,
+      );
+      // Same-session restart: the identity lives on, so carry the prior
+      // record's retained ids into the successor when the workspace
+      // still matches (or is not yet known on either side).
+      if (
+        previous !== undefined &&
+        (coordination.workspaceId === null ||
+          previous.coordination.workspaceId === null ||
+          previous.coordination.workspaceId === coordination.workspaceId)
+      ) {
+        coordination.taskId = previous.coordination.taskId;
+        coordination.planId = previous.coordination.planId;
+        coordination.workspaceId ??= previous.coordination.workspaceId;
+      }
+      const record: SessionRecord = {
+        sessionId,
+        binding,
+        job: null,
+        lifecycle: null,
+        coordination,
+      };
       sessions.set(sessionId, record);
       own.record = record;
+      // Resume/restart restore: adopt the ids snapshot persisted through
+      // the custom-entry surface when the host exposes an entry listing.
+      restoreFromSessionManager(record.coordination, ctx.sessionManager);
       if (binding.role === "main") {
         // Supersession inside this process: a new main tears down
         // other mains only (their heartbeat + job drained, their

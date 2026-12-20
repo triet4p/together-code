@@ -22,6 +22,7 @@ import {
   type UpdateTaskBody,
   type WorkspaceRow,
 } from "../daemon/client.js";
+import type { TaskActivity } from "../session/compaction.js";
 
 /** The daemon surface the tool operations need (DaemonClient satisfies it). */
 export interface TcTransport {
@@ -207,11 +208,31 @@ function createMatches(row: TaskRow, body: CreateTaskBody): boolean {
   return true;
 }
 
+/** Optional TcTools dependencies. */
+export interface TcToolsDeps {
+  /**
+   * Notified after a task load/mutation succeeds (including a reconciled
+   * `landed` outcome), so the owning session can retain the touched task
+   * as its active coordination context. Never called on failure.
+   */
+  onTaskActivity?: (activity: TaskActivity) => void;
+}
+
 export class TcTools {
   private readonly getTransport: () => Promise<TcTransport>;
+  private readonly deps: TcToolsDeps;
 
-  constructor(getTransport: () => Promise<TcTransport>) {
+  constructor(getTransport: () => Promise<TcTransport>, deps: TcToolsDeps = {}) {
     this.getTransport = getTransport;
+    this.deps = deps;
+  }
+
+  private noteTaskRow(row: TaskRow): void {
+    this.deps.onTaskActivity?.({
+      taskId: row.id,
+      workspaceId: row.workspace_id,
+      planId: row.plan_id,
+    });
   }
 
   private async transport(operation: string): Promise<TcTransport> {
@@ -246,10 +267,13 @@ export class TcTools {
     const transport = await this.transport("create task");
     try {
       const task = await transport.createTask(body);
+      this.noteTaskRow(task);
       return { task, reconciliation: "applied" };
     } catch (err) {
       if (!isUncertainTrigger(err)) throw classifyTcToolError(err, "create task");
-      return this.reconcileCreate(transport, body, err);
+      const landed = await this.reconcileCreate(transport, body, err);
+      this.noteTaskRow(landed.task);
+      return landed;
     }
   }
 
@@ -298,7 +322,9 @@ export class TcTools {
 
   async getTask(taskId: number): Promise<TaskRow> {
     const id = requirePositiveId(taskId, "task_id");
-    return this.read("get task", (t) => t.getTask(id));
+    const row = await this.read("get task", (t) => t.getTask(id));
+    this.noteTaskRow(row);
+    return row;
   }
 
   async updateTask(input: UpdateTaskInput): Promise<TaskMutationResult> {
@@ -372,6 +398,7 @@ export class TcTools {
     const transport = await this.transport(operation);
     try {
       const task = await transport.updateTask(id, body);
+      this.noteTaskRow(task);
       return { task, reconciliation: "applied" };
     } catch (err) {
       if (!isUncertainTrigger(err)) throw classifyTcToolError(err, operation);
@@ -388,6 +415,7 @@ export class TcTools {
       );
     }
     if (patchLanded(row, body)) {
+      this.noteTaskRow(row);
       return { task: row, reconciliation: "landed" };
     }
     throw new TcToolError(
@@ -406,6 +434,7 @@ export class TcTools {
     const transport = await this.transport("add dependency");
     try {
       const dependency = await transport.addDependency(taskId, dependsOnTaskId);
+      this.deps.onTaskActivity?.({ taskId });
       return { dependency, reconciliation: "applied" };
     } catch (err) {
       if (!isUncertainTrigger(err)) throw classifyTcToolError(err, "add dependency");
@@ -422,6 +451,7 @@ export class TcTools {
     }
     const found = edges.find((edge) => edge.depends_on_task_id === dependsOnTaskId);
     if (found !== undefined) {
+      this.deps.onTaskActivity?.({ taskId });
       return { dependency: found, reconciliation: "landed" };
     }
     throw new TcToolError(
