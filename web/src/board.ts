@@ -448,9 +448,9 @@ export interface BoardStore {
    * resolves); null clears to idle. Re-syncing the same id is a no-op.
    */
   syncSelection(workspaceId: string | null): void;
-  /** Refetch the current selection (current rows stay until replaced). */
-  refresh(): void;
-  retry(): void;
+  /** Refetch the current selection (current rows stay until replaced); resolves when the load settles. */
+  refresh(): Promise<void>;
+  retry(): Promise<void>;
   /** Drop everything and clear synchronously (sign-out / session loss). */
   invalidate(): void;
 }
@@ -540,16 +540,16 @@ export function createBoardStore(deps: {
 
     refresh() {
       if (workspaceId === null) {
-        return;
+        return Promise.resolve();
       }
       state = "loading";
       error = null;
       emit();
-      void load(generation, workspaceId);
+      return load(generation, workspaceId);
     },
 
     retry() {
-      store.refresh();
+      return store.refresh();
     },
 
     invalidate() {

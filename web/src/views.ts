@@ -30,6 +30,12 @@ import type {
   InboxRow,
 } from "./inbox";
 import { inboxSectionView } from "./inbox-view";
+import {
+  connectionStatusCopy,
+  type RealtimeSnapshot,
+} from "./realtime";
+
+export type { RealtimeSnapshot } from "./realtime";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tagName: K,
@@ -65,6 +71,7 @@ export interface OverviewHandlers {
   onRetryInbox(): void;
   onNewInboxMessage(): void;
   onRefreshInbox(): void;
+  onRefreshRealtime(): void;
 }
 
 export interface OverviewModel {
@@ -85,6 +92,7 @@ export interface OverviewModel {
   inboxCompose: InboxComposeState;
   inboxState: InboxLoadState;
   inboxError: string | null;
+  realtime: RealtimeSnapshot;
 }
 
 function timeElement(className: string, iso: string | null): HTMLSpanElement {
@@ -397,14 +405,21 @@ function questionRowView(
     handlers.onQuestionDraftChange(question.id, textarea.value);
     count.textContent = answerCountText(textarea.value);
   });
+  const submitBlocked = !model.realtime.canSubmit;
   const submitButton = element(
     "button",
     "auth-button question-submit",
     submitting ? "Sending…" : "Send answer",
   );
   submitButton.type = "submit";
-  submitButton.disabled = submitting;
+  submitButton.disabled = submitting || submitBlocked;
   form.append(label, textarea, count, submitButton);
+  if (submitBlocked && !submitting) {
+    const blockedCopy = connectionStatusCopy(model.realtime).blockedReason;
+    if (blockedCopy !== null) {
+      form.append(element("p", "submit-blocked-reason question-blocked", blockedCopy));
+    }
+  }
   if (submitState?.error != null && submitState.error !== "") {
     const alert = element("p", "auth-error question-error", submitState.error);
     alert.setAttribute("role", "alert");
@@ -412,7 +427,7 @@ function questionRowView(
   }
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (submitting) {
+    if (submitting || !model.realtime.canSubmit) {
       return;
     }
     handlers.onSubmitQuestion(question.id, textarea.value);
@@ -466,6 +481,27 @@ function questionsSectionView(model: OverviewModel, handlers: OverviewHandlers):
   return section;
 }
 
+function connectionStatusView(model: OverviewModel, handlers: OverviewHandlers): HTMLElement {
+  const copy = connectionStatusCopy(model.realtime);
+  const section = element("div", "connection-status");
+  section.dataset.status = model.realtime.status;
+  section.dataset.channelState = model.realtime.channelState;
+  section.dataset.linkOnline = model.realtime.linkOnline ? "true" : "false";
+  const label = element("span", "connection-status-label", copy.label);
+  label.dataset.status = model.realtime.status;
+  section.append(label);
+  if (copy.detail !== "") {
+    section.append(element("span", "connection-status-detail", copy.detail));
+  }
+  const refresh = element("button", "auth-button auth-button-secondary connection-refresh", "Refresh");
+  refresh.type = "button";
+  refresh.addEventListener("click", () => {
+    handlers.onRefreshRealtime();
+  });
+  section.append(refresh);
+  return section;
+}
+
 // Protected content. Rendered only in the signed-in state, with the
 // selection already resolved against the visible workspaces by the store.
 export function overviewView(model: OverviewModel, handlers: OverviewHandlers): HTMLElement {
@@ -514,6 +550,7 @@ export function overviewView(model: OverviewModel, handlers: OverviewHandlers): 
   const idCode = element("code", "workspace-id", selection.id);
   idLine.append(idCode);
   view.append(idLine);
+  view.append(connectionStatusView(model, handlers));
 
   view.append(element("h2", "view-subheading", "Agents"));
 

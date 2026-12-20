@@ -6,6 +6,7 @@ import {
   type InboxRow,
 } from "./inbox";
 import type { OverviewHandlers, OverviewModel } from "./views";
+import { connectionStatusCopy } from "./realtime";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tagName: K,
@@ -137,13 +138,18 @@ function inboxComposeView(model: OverviewModel, handlers: OverviewHandlers): HTM
   });
   form.append(label, textarea, count);
 
+  const submitBlocked = !model.realtime.canSubmit;
   if (uncertain) {
     const alert = element("p", "auth-error inbox-error", compose.error ?? "Your message could not be confirmed. Please try again.");
     alert.setAttribute("role", "alert");
     form.append(alert);
     const retry = element("button", "auth-button inbox-retry", "Retry");
     retry.type = "button";
+    retry.disabled = submitBlocked;
     retry.addEventListener("click", () => {
+      if (submitBlocked) {
+        return;
+      }
       handlers.onRetryInbox();
     });
     form.append(retry);
@@ -154,7 +160,7 @@ function inboxComposeView(model: OverviewModel, handlers: OverviewHandlers): HTM
       sending ? "Sending…" : "Send",
     );
     submitButton.type = "submit";
-    submitButton.disabled = sending;
+    submitButton.disabled = sending || submitBlocked;
     form.append(submitButton);
     if (compose.error !== null && compose.error !== "") {
       const alert = element("p", "auth-error inbox-error", compose.error);
@@ -162,10 +168,16 @@ function inboxComposeView(model: OverviewModel, handlers: OverviewHandlers): HTM
       form.append(alert);
     }
   }
+  if (submitBlocked && !sending) {
+    const blockedCopy = connectionStatusCopy(model.realtime).blockedReason;
+    if (blockedCopy !== null) {
+      form.append(element("p", "submit-blocked-reason inbox-blocked", blockedCopy));
+    }
+  }
   form.append(element("p", "view-text inbox-queued-copy", QUEUED_COPY));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (sending || uncertain) {
+    if (sending || uncertain || !model.realtime.canSubmit) {
       return;
     }
     handlers.onSubmitInbox(textarea.value);

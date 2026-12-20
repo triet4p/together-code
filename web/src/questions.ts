@@ -257,12 +257,16 @@ type SubmitWorkResult =
 const RETRYABLE_MESSAGE =
   "Your answer could not be confirmed. Please try again.";
 
+/** Shown when a submit is refused because the live connection is not up. */
+export const SUBMIT_BLOCKED_MESSAGE =
+  "You are not connected live right now, so this answer was not sent. Your draft is kept — reconnect and try again.";
+
 export interface QuestionsStore {
   subscribe(listener: (snapshot: QuestionsSnapshot) => void): () => void;
   getSnapshot(): QuestionsSnapshot;
   syncSelection(workspaceId: string | null): void;
-  refresh(): void;
-  retry(): void;
+  refresh(): Promise<void>;
+  retry(): Promise<void>;
   invalidate(): void;
   /** Record a draft without notifying: typing must not repaint the form. */
   updateDraft(questionId: number, draft: string): void;
@@ -276,7 +280,13 @@ function emptySubmitState(draft = ""): QuestionSubmitState {
 export function createQuestionsStore(deps: {
   client: QuestionsClientLike | null;
   guard: EpochGuardLike;
+  /**
+   * Live-connection gate for submits (defaults to always allowed). When it
+   * returns false, submits are refused before any RPC and the draft is kept.
+   */
+  canSubmit?: () => boolean;
 }): QuestionsStore {
+  const canSubmit = deps.canSubmit ?? ((): boolean => true);
   let workspaceId: string | null = null;
   let questions: QuestionRow[] = [];
   let submitById: Record<number, QuestionSubmitState> = {};
@@ -393,16 +403,16 @@ export function createQuestionsStore(deps: {
 
     refresh() {
       if (workspaceId === null) {
-        return;
+        return Promise.resolve();
       }
       state = "loading";
       error = null;
       emit();
-      void load(generation, workspaceId);
+      return load(generation, workspaceId);
     },
 
     retry() {
-      store.refresh();
+      return store.refresh();
     },
 
     invalidate() {
@@ -437,6 +447,16 @@ export function createQuestionsStore(deps: {
         return "already-submitting";
       }
       if (prior.outcomeKind !== "none") {
+        return "not-actionable";
+      }
+      if (!canSubmit()) {
+        setSubmit(questionId, {
+          ...prior,
+          draft: rawAnswer,
+          submitting: false,
+          error: SUBMIT_BLOCKED_MESSAGE,
+        });
+        emit();
         return "not-actionable";
       }
       const { trimmed, error: validationError } = validateAnswer(rawAnswer);

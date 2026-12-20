@@ -101,6 +101,12 @@ export interface SupabaseLike {
 
 export interface SessionManager {
   subscribe(listener: (snapshot: SessionSnapshot) => void): () => void;
+  /**
+   * Observe access-token changes (sign-in, token refresh, sign-out) with
+   * the new token or null. Consecutive repeats of the same token are
+   * de-duplicated. Realtime authorization consumes this hook.
+   */
+  onAccessTokenChange(listener: (token: string | null) => void): () => void;
   getSnapshot(): SessionSnapshot;
   init(): Promise<void>;
   signIn(email: string, password: string): Promise<{ error: string | null }>;
@@ -145,13 +151,38 @@ function toUserRef(user: { id: string; email?: string | null }): SessionUserRef 
   return { id: user.id, email: user.email ?? null };
 }
 
-export function createSessionManager(client: SupabaseLike | null): SessionManager {
+export function createSessionManager(
+  client: SupabaseLike | null,
+  options?: {
+    /**
+     * Link hint consulted when a probe FAILS. A probe that started while
+     * online can fail after the link drops; that network failure must not
+     * demote a signed-in session to unauthorized. Defaults to always-online.
+     */
+    isOnline?: () => boolean;
+  },
+): SessionManager {
+  const isOnline = options?.isOnline ?? ((): boolean => true);
   let state: SessionState = { kind: "initializing" };
   let epoch = 0;
   let disposed = false;
   let subscription: { unsubscribe(): void } | null = null;
   let inflightProbe: { userId: string; promise: Promise<void> } | null = null;
   const listeners = new Set<(snapshot: SessionSnapshot) => void>();
+  const tokenListeners = new Set<(token: string | null) => void>();
+  let lastEmittedToken: string | null = null;
+  let tokenEmitted = false;
+
+  function noteAccessToken(token: string | null): void {
+    if (tokenEmitted && token === lastEmittedToken) {
+      return;
+    }
+    tokenEmitted = true;
+    lastEmittedToken = token;
+    for (const listener of tokenListeners) {
+      listener(token);
+    }
+  }
 
   function snapshot(): SessionSnapshot {
     const user =
@@ -197,6 +228,13 @@ export function createSessionManager(client: SupabaseLike | null): SessionManage
       return; // Stale identity: drop the result, never apply it.
     }
     if (error !== null) {
+      if (!isOnline()) {
+        // The link dropped while this probe was in flight (or before it):
+        // a network failure is not evidence about membership. Keep the
+        // current state (signed-in stays signed-in with its stale view);
+        // the next online trigger re-probes normally.
+        return;
+      }
       setState({ kind: "unauthorized", user, reason: "probe-error", error }, false);
       return;
     }
@@ -244,6 +282,9 @@ export function createSessionManager(client: SupabaseLike | null): SessionManage
     if (disposed) {
       return;
     }
+    if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED" || event === "SIGNED_OUT") {
+      noteAccessToken(session?.access_token ?? null);
+    }
     if (session === null || session.user === null) {
       if (event === "SIGNED_OUT" || currentUser() !== null || inflightProbe !== null) {
         clearIdentity(null);
@@ -258,6 +299,13 @@ export function createSessionManager(client: SupabaseLike | null): SessionManage
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+      };
+    },
+
+    onAccessTokenChange(listener) {
+      tokenListeners.add(listener);
+      return () => {
+        tokenListeners.delete(listener);
       };
     },
 
@@ -282,6 +330,7 @@ export function createSessionManager(client: SupabaseLike | null): SessionManage
         return;
       }
       if (data.session !== null && data.session.user !== null) {
+        noteAccessToken(data.session.access_token ?? null);
         await handleSessionUser(data.session.user, "INITIAL_SESSION");
         return;
       }
@@ -303,6 +352,7 @@ export function createSessionManager(client: SupabaseLike | null): SessionManage
         clearIdentity(message);
         return { error: message };
       }
+      noteAccessToken(data.session.access_token ?? null);
       await handleSessionUser(data.session.user, "SIGNED_IN");
       return { error: null };
     },
@@ -338,6 +388,7 @@ export function createSessionManager(client: SupabaseLike | null): SessionManage
         clearIdentity(message);
         return { error: message };
       }
+      noteAccessToken(data.session.access_token ?? null);
       await handleSessionUser(data.session.user, "TOKEN_REFRESHED");
       return { error: null };
     },
@@ -387,6 +438,7 @@ export function createSessionManager(client: SupabaseLike | null): SessionManage
       subscription?.unsubscribe();
       subscription = null;
       listeners.clear();
+      tokenListeners.clear();
     },
   };
 }

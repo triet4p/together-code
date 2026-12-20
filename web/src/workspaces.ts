@@ -254,8 +254,8 @@ export interface WorkspaceStore {
   /** Select by workspace ID. Unknown/invisible IDs are ignored. */
   select(workspaceId: string): void;
   /** Refetch agents for the current selection (rows stay until replaced). */
-  refreshAgents(): void;
-  retryAgents(): void;
+  refreshAgents(): Promise<void>;
+  retryAgents(): Promise<void>;
   /**
    * Drop selection and rows. Clears the persisted selection by default so a
    * later identity on this browser never inherits it; pass false only while
@@ -420,16 +420,16 @@ export function createWorkspaceStore(deps: {
 
     refreshAgents() {
       if (selection === null) {
-        return;
+        return Promise.resolve();
       }
       agentsState = "loading";
       agentsError = null;
       emit();
-      void loadAgents(generation, selection.id);
+      return loadAgents(generation, selection.id);
     },
 
     retryAgents() {
-      store.refreshAgents();
+      return store.refreshAgents();
     },
 
     invalidate(clearStoredSelection = true) {

@@ -402,6 +402,69 @@ describe("session state machine", () => {
   });
 });
 
+describe("access token changes", () => {
+  it("emits the token on sign-in, de-duplicates repeats, and emits null on sign-out", async () => {
+    const { client, manager } = setup();
+    const tokens: (string | null)[] = [];
+    manager.onAccessTokenChange((token) => {
+      tokens.push(token);
+    });
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    expect(tokens).toEqual(["tok-owner-1"]);
+    client.fireTokenRefreshed();
+    expect(tokens).toEqual(["tok-owner-1"]);
+    await manager.signOut();
+    expect(tokens).toEqual(["tok-owner-1", null]);
+  });
+
+  it("emits null when the session expires externally", async () => {
+    const { client, manager } = setup();
+    const tokens: (string | null)[] = [];
+    manager.onAccessTokenChange((token) => {
+      tokens.push(token);
+    });
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    client.expireSessionExternally();
+    expect(tokens).toEqual(["tok-owner-1", null]);
+  });
+});
+
+describe("probe failure racing link loss", () => {
+  it("does not demote a signed-in session when an in-flight probe fails after the link drops", async () => {
+    const client = new FakeClient([OWNER]);
+    client.grant(OWNER.email, [{ id: "ws-a", display_name: "Alpha" }]);
+    let online = true;
+    const manager = createSessionManager(client, { isOnline: () => online });
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    expect(manager.getSnapshot().state.kind).toBe("signed-in");
+
+    // Probe starts while online, link drops, then the probe fails.
+    const gate = deferred<ProbeOutcome>();
+    client.probeImpl = () => gate.promise;
+    const retry = manager.retryProbe();
+    online = false;
+    gate.resolve({ data: [], error: { message: "Failed to fetch" } });
+    await retry;
+    const retained = manager.getSnapshot();
+    expect(retained.state.kind).toBe("signed-in");
+    expect(retained.workspaces.map((w) => w.id)).toEqual(["ws-a"]);
+
+    // Link returns: the next trigger re-probes normally, and an online
+    // probe failure still demotes to unauthorized/probe-error.
+    online = true;
+    client.probeImpl = async () => ({ data: [], error: { message: "Failed to fetch" } });
+    await manager.retryProbe();
+    const demoted = manager.getSnapshot();
+    expect(demoted.state.kind).toBe("unauthorized");
+    if (demoted.state.kind === "unauthorized") {
+      expect(demoted.state.reason).toBe("probe-error");
+    }
+  });
+});
+
 describe("config-missing manager", () => {
   it("reports config-missing and refuses sign-in without a client", async () => {
     const manager = createSessionManager(null);

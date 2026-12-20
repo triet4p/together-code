@@ -21,6 +21,21 @@ import {
   type WorkspaceRef,
 } from "./session";
 import { overviewView, type OverviewModel } from "./views";
+import { initialRealtimeSnapshot, type RealtimeSnapshot } from "./realtime";
+
+function liveRealtime(): RealtimeSnapshot {
+  return {
+    ...initialRealtimeSnapshot(),
+    signedIn: true,
+    userId: "user-1",
+    workspaceId: WS_A,
+    channelState: "live",
+    status: "live",
+    canSubmit: true,
+    lastSuccessfulRefreshAt: Date.parse(T3),
+    lastSnapshotAppliedAt: Date.parse(T3),
+  };
+}
 
 const T1 = "2026-12-20T10:00:00.000Z";
 const T2 = "2026-12-20T11:00:00.000Z";
@@ -542,6 +557,7 @@ function overviewModel(overrides: Partial<OverviewModel> = {}): OverviewModel {
     inboxCompose: { draft: "", lockedMessage: null, dedupKey: null, status: "idle", error: null, confirmed: null, conflict: null },
     inboxState: "loaded",
     inboxError: null,
+    realtime: liveRealtime(),
     ...overrides,
   };
 }
@@ -559,6 +575,7 @@ function overviewHandlers() {
     onRetryInbox: vi.fn(),
     onNewInboxMessage: vi.fn(),
     onRefreshInbox: vi.fn(),
+    onRefreshRealtime: vi.fn(),
   };
 }
 

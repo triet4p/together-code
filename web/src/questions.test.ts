@@ -17,6 +17,21 @@ import {
   type WorkspaceRef,
 } from "./session";
 import { overviewView, type OverviewHandlers, type OverviewModel } from "./views";
+import { initialRealtimeSnapshot, type RealtimeSnapshot } from "./realtime";
+
+function liveRealtime(): RealtimeSnapshot {
+  return {
+    ...initialRealtimeSnapshot(),
+    signedIn: true,
+    userId: "user-1",
+    workspaceId: WS_A,
+    channelState: "live",
+    status: "live",
+    canSubmit: true,
+    lastSuccessfulRefreshAt: NOW,
+    lastSnapshotAppliedAt: NOW,
+  };
+}
 
 const NOW = Date.parse("2026-12-20T12:00:00.000Z");
 const FUTURE = "2999-01-01T00:00:00.000Z";
@@ -174,7 +189,10 @@ function fakeSessionClient(visible: readonly WorkspaceRef[]): SupabaseLike {
   };
 }
 
-async function setupStore(client: FakeQuestionsClient): Promise<{
+async function setupStore(
+  client: FakeQuestionsClient,
+  canSubmit?: () => boolean,
+): Promise<{
   store: QuestionsStore;
   manager: SessionManager;
 }> {
@@ -186,12 +204,17 @@ async function setupStore(client: FakeQuestionsClient): Promise<{
   );
   await manager.init();
   await manager.signIn("owner@example.test", "owner-pass");
-  const store = createQuestionsStore({ client, guard: manager });
+  const store = createQuestionsStore({
+    client,
+    guard: manager,
+    ...(canSubmit === undefined ? {} : { canSubmit }),
+  });
   return { store, manager };
 }
 
 async function loadedStore(
   rows: FakeRow[],
+  canSubmit?: () => boolean,
 ): Promise<{
   client: FakeQuestionsClient;
   store: QuestionsStore;
@@ -199,7 +222,7 @@ async function loadedStore(
 }> {
   const client = new FakeQuestionsClient();
   client.rows = rows;
-  const setup = await setupStore(client);
+  const setup = await setupStore(client, canSubmit);
   setup.store.syncSelection(WS_A);
   await flush();
   return { client, ...setup };
@@ -224,6 +247,7 @@ function overviewModel(overrides: Partial<OverviewModel> = {}): OverviewModel {
     inboxCompose: { draft: "", lockedMessage: null, dedupKey: null, status: "idle", error: null, confirmed: null, conflict: null },
     inboxState: "loaded",
     inboxError: null,
+    realtime: liveRealtime(),
     ...overrides,
   };
 }
@@ -241,6 +265,7 @@ function overviewHandlers(): OverviewHandlers {
     onRetryInbox: vi.fn(),
     onNewInboxMessage: vi.fn(),
     onRefreshInbox: vi.fn(),
+    onRefreshRealtime: vi.fn(),
   };
 }
 
@@ -532,6 +557,73 @@ describe("questions section rendering", () => {
     expect(row.querySelector("form")).toBeNull();
     expect(row.querySelector(".question-outcome-mine")?.textContent).toContain("Your answer was recorded.");
     expect(row.querySelector(".question-outcome-answer")?.textContent).toBe("mine");
+    document.body.replaceChildren();
+  });
+});
+
+describe("live-connection submit gate", () => {
+  it("refuses the RPC while not live, keeps the draft, and surfaces the blocked reason", async () => {
+    const { client, store } = await loadedStore(
+      [{ ...questionRow(), workspaceId: WS_A }],
+      () => false,
+    );
+    expect(await store.submitAnswer(7, "draft answer")).toBe("not-actionable");
+    expect(client.rpcCalls).toHaveLength(0);
+    const submit = store.getSnapshot().submitById[7]!;
+    expect(submit.draft).toBe("draft answer");
+    expect(submit.submitting).toBe(false);
+    expect(submit.error).toContain("not sent");
+  });
+
+  it("sends normally once the gate opens", async () => {
+    let allowed = false;
+    const { client, store } = await loadedStore(
+      [{ ...questionRow(), workspaceId: WS_A }],
+      () => allowed,
+    );
+    expect(await store.submitAnswer(7, "first try")).toBe("not-actionable");
+    allowed = true;
+    expect(await store.submitAnswer(7, "first try")).toBe("answered-mine");
+    expect(client.rpcCalls).toHaveLength(1);
+  });
+
+  it("disables the answer button with a reason while reconnecting and blocks form submit", () => {
+    const blocked = {
+      ...liveRealtime(),
+      channelState: "reconnecting" as const,
+      status: "reconnecting" as const,
+      canSubmit: false,
+    };
+    const handlers = overviewHandlers();
+    const view = overviewView(
+      overviewModel({
+        questions: [questionRow()],
+        realtime: blocked,
+      }),
+      handlers,
+    );
+    document.body.append(view);
+    const button = view.querySelector<HTMLButtonElement>(".question-submit")!;
+    expect(button.disabled).toBe(true);
+    expect(view.querySelector(".question-blocked")?.textContent).toContain("Reconnecting");
+    const textarea = view.querySelector<HTMLTextAreaElement>(".question-answer-input")!;
+    expect(textarea.disabled).toBe(false);
+    const form = view.querySelector<HTMLFormElement>(".question-answer-form")!;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(handlers.onSubmitQuestion).not.toHaveBeenCalled();
+    document.body.replaceChildren();
+  });
+
+  it("renders the connection status line with the live freshness time", () => {
+    const view = overviewView(overviewModel(), overviewHandlers());
+    document.body.append(view);
+    const status = view.querySelector<HTMLElement>(".connection-status")!;
+    expect(status.dataset.status).toBe("live");
+    expect(status.dataset.channelState).toBe("live");
+    expect(status.querySelector(".connection-status-label")?.textContent).toBe("Live");
+    expect(status.querySelector(".connection-status-detail")?.textContent).toMatch(
+      /^Updated \d{2}:\d{2}:\d{2}$/,
+    );
     document.body.replaceChildren();
   });
 });

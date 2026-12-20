@@ -242,6 +242,58 @@ The phone never writes the `inbox` table directly and never changes a
 message's status: sends go only through the server-side
 `owner_enqueue_inbox` operation, scoped to the selected workspace.
 
+## Live updates, connectivity and stale data
+
+While signed in, the Overview keeps one live Realtime subscription for the
+selected workspace. Agent, plan, task, question and message changes made
+elsewhere appear in the app without a manual refresh: a change notification
+only tells the app “something changed”, and the app then refetches the
+workspace's rows through the same authorized reads it always uses (never
+rendering the notification payload itself). Notifications that arrive in a
+burst are collapsed into one refetch. There is no polling: the app refetches
+on reconnect, when it returns to the foreground, when you switch workspace,
+and when you tap **Refresh** — nothing else.
+
+The status line under the workspace picker names four different signals —
+they are not the same thing:
+
+- **Network link** is the browser's online/offline hint. It is a hint only:
+  the status line reads `Offline` when the browser reports no link, even
+  before the live subscription notices.
+- **Realtime health** is the workspace subscription itself (`Live`,
+  `Reconnecting…`, or `Connection closed` in the status line). It is about
+  *whether change notifications can arrive*, not about whether the agents
+  are alive.
+- **Snapshot freshness** — the **Updated …** time next to `Live` — is when
+  the data on screen was last
+  successfully refreshed while live. While reconnecting or offline the
+  status line instead says the data shown is stale and when it was last
+  refreshed.
+- **Agent heartbeat age** is the per-agent “last seen” age in the Agents
+  list (see Workspaces and agent health). An agent can look stale there
+  while the connection status is `Live`, and vice versa.
+
+While reconnecting or offline, the data already on screen stays visible,
+labelled stale, and **sending is paused**: the answer and message buttons
+are disabled with an explanation, and your draft stays in the box. Nothing
+is queued in the browser and nothing is sent automatically when the
+connection returns — after reconnecting, the app refetches the current
+rows (so deleted rows disappear and changed rows update), and you send by
+hand as usual. (A message whose send result was uncertain keeps its
+manual **Retry**, which resends that same action once you are live again;
+reconnecting alone never retries it.)
+
+Refreshing with the status line's **Refresh** button refetches what the
+server currently allows you to see — and when the connection has closed
+outright, Refresh also reconnects the live subscription. While offline,
+Refresh leaves the stale view exactly as it is (no refetch is attempted
+against a dead network, and your signed-in session is never dropped for
+it); the refetch happens when the link returns. If your access to the
+selected workspace was revoked, the workspace disappears after that
+refetch and the app falls back to
+another visible workspace (or the no-access state), clearing the previous
+workspace's rows.
+
 ## Service worker and cache scope
 
 `public/sw.js` is served from the site root in production builds and
@@ -360,6 +412,7 @@ src/
   config.ts           public env values (VITE_SUPABASE_URL, publishable key)
   supabase-client.ts  the one browser client factory (public env only)
   session.ts          session state machine + epoch in-flight guard
+  realtime.ts         per-workspace live subscription, invalidation refetch, connection status + submit gate
   workspaces.ts       workspace selection store + agent health/freshness rule
   board.ts            read-only progress board fetch/mapping/store
   inbox.ts            inbox compose/send store: dedup-key sends, readback reconciliation, sent list

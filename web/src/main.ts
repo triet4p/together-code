@@ -2,6 +2,13 @@ import { createBoardStore, type BoardClientLike } from "./board";
 import { readPublicConfig } from "./config";
 import { createQuestionsStore, type QuestionsClientLike } from "./questions";
 import { createInboxStore, type InboxClientLike } from "./inbox";
+import {
+  createRealtimeManager,
+  createSnapshotRefetcher,
+  type RealtimeAuthHolderLike,
+  type RealtimeClientLike,
+  type RealtimeManager,
+} from "./realtime";
 import { ROUTES, routeFromHash } from "./router";
 import { createSessionManager, type SessionSnapshot } from "./session";
 import { createBrowserClient } from "./supabase-client";
@@ -34,7 +41,10 @@ const authArea: HTMLElement = authAreaElement;
 
 const config = readPublicConfig();
 const client = createBrowserClient(config);
-const manager = createSessionManager(client);
+const manager = createSessionManager(client, {
+  isOnline: () =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+});
 const workspaceStore = createWorkspaceStore({
   client: client as unknown as AgentsClientLike | null,
   guard: manager,
@@ -43,14 +53,53 @@ const boardStore = createBoardStore({
   client: client as unknown as BoardClientLike | null,
   guard: manager,
 });
+// The realtime manager is created after the stores (its snapshot refetch
+// drives them), while the stores' submit gate needs the manager. The ref
+// bridges the creation order; the gate is only consulted on user submits,
+// long after both exist.
+const realtimeRef: { current: RealtimeManager | null } = { current: null };
 const questionsStore = createQuestionsStore({
   client: client as unknown as QuestionsClientLike | null,
   guard: manager,
+  canSubmit: () => realtimeRef.current?.canSubmit() ?? true,
 });
 const inboxStore = createInboxStore({
   client: client as unknown as InboxClientLike | null,
   guard: manager,
+  canSubmit: () => realtimeRef.current?.canSubmit() ?? true,
 });
+const realtimeManager = createRealtimeManager({
+  client: client === null ? null : (client as unknown as RealtimeClientLike),
+  guard: manager,
+  onSnapshot: createSnapshotRefetcher({
+    isOnline: () => realtimeRef.current?.getSnapshot().linkOnline ?? true,
+    retryProbe: () => manager.retryProbe(),
+    getSignedInSelectionId: () => {
+      const session = manager.getSnapshot();
+      return session.state.kind === "signed-in"
+        ? (workspaceStore.getSnapshot().selection?.id ?? null)
+        : null;
+    },
+    refreshAgents: () => workspaceStore.refreshAgents(),
+    refreshBoard: () => boardStore.retry(),
+    refreshQuestions: () => questionsStore.retry(),
+    refreshInbox: () => inboxStore.retry(),
+  }),
+  applyAccessToken: async (token) => {
+    // The factory-built client always carries its realtime client; the
+    // holder type names that slice of the structurally wider client type.
+    const holder: RealtimeAuthHolderLike | null =
+      client === null ? null : (client as unknown as RealtimeAuthHolderLike);
+    if (holder?.realtime !== undefined) {
+      await holder.realtime.setAuth(token ?? undefined);
+    }
+  },
+});
+realtimeRef.current = realtimeManager;
+manager.onAccessTokenChange((token) => {
+  void realtimeManager.handleCredentialChange(token);
+});
+realtimeManager.subscribe(render);
 
 function renderAuthArea(snapshot: SessionSnapshot): void {
   authArea.replaceChildren();
@@ -152,6 +201,7 @@ function render(): void {
               questionsState: questionsStore.getSnapshot().state,
               questionsError: questionsStore.getSnapshot().error,
               nowMs: Date.now(),
+              realtime: realtimeManager.getSnapshot(),
               inboxSent: inboxStore.getSnapshot().sent,
               inboxCompose: inboxStore.getSnapshot().compose,
               inboxState: inboxStore.getSnapshot().state,
@@ -190,6 +240,9 @@ function render(): void {
               },
               onRefreshInbox: () => {
                 inboxStore.retry();
+              },
+              onRefreshRealtime: () => {
+                void realtimeManager.refreshNow();
               },
             },
           ),
@@ -280,6 +333,12 @@ workspaceStore.subscribe((snapshot) => {
   boardStore.syncSelection(snapshot.selection?.id ?? null);
   questionsStore.syncSelection(snapshot.selection?.id ?? null);
   inboxStore.syncSelection(snapshot.selection?.id ?? null);
+  const session = manager.getSnapshot();
+  realtimeManager.sync({
+    signedIn: session.state.kind === "signed-in",
+    userId: session.user?.id ?? null,
+    workspaceId: snapshot.selection?.id ?? null,
+  });
 });
 boardStore.subscribe(render);
 questionsStore.subscribe(render);

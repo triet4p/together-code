@@ -247,6 +247,10 @@ type SendWorkResult =
   | { kind: "conflict"; row: InboxRow }
   | { kind: "uncertain" };
 
+/** Shown when a send/retry is refused because the live connection is not up. */
+export const SEND_BLOCKED_MESSAGE =
+  "You are not connected live right now, so this message was not sent. Your draft is kept — reconnect and send again.";
+
 const UNCERTAIN_MESSAGE =
   "Your message could not be confirmed. Please try again.";
 
@@ -254,8 +258,8 @@ export interface InboxStore {
   subscribe(listener: (snapshot: InboxSnapshot) => void): () => void;
   getSnapshot(): InboxSnapshot;
   syncSelection(workspaceId: string | null): void;
-  refresh(): void;
-  retry(): void;
+  refresh(): Promise<void>;
+  retry(): Promise<void>;
   invalidate(): void;
   /** Record a draft without notifying: typing must not repaint the form. */
   updateDraft(draft: string): void;
@@ -283,7 +287,14 @@ export function createInboxStore(deps: {
   guard: EpochGuardLike;
   /** Key source for a new send action; defaults to `crypto.randomUUID()`. */
   mintKey?: () => string;
+  /**
+   * Live-connection gate for submits (defaults to always allowed). When it
+   * returns false, sends/retries are refused before any RPC or key mint and
+   * the draft/locked action is kept. Nothing is queued for later auto-send.
+   */
+  canSubmit?: () => boolean;
 }): InboxStore {
+  const canSubmit = deps.canSubmit ?? ((): boolean => true);
   const mintKey = deps.mintKey ?? ((): string => globalThis.crypto.randomUUID());
   let workspaceId: string | null = null;
   let sent: InboxRow[] = [];
@@ -508,16 +519,16 @@ export function createInboxStore(deps: {
 
     refresh() {
       if (workspaceId === null) {
-        return;
+        return Promise.resolve();
       }
       state = "loading";
       error = null;
       emit();
-      void load(generation, workspaceId);
+      return load(generation, workspaceId);
     },
 
     retry() {
-      store.refresh();
+      return store.refresh();
     },
 
     invalidate() {
@@ -570,6 +581,16 @@ export function createInboxStore(deps: {
         // message, never a freshly minted key or edited text.
         return store.retrySend();
       }
+      if (!canSubmit()) {
+        setCompose(targetWorkspaceId, {
+          ...current,
+          draft: rawMessage,
+          status: "idle",
+          error: SEND_BLOCKED_MESSAGE,
+        });
+        emit();
+        return "not-actionable";
+      }
       const { trimmed, error: validationError } = validateMessage(rawMessage);
       if (validationError !== null) {
         setCompose(targetWorkspaceId, {
@@ -601,6 +622,14 @@ export function createInboxStore(deps: {
         current.dedupKey === null ||
         current.lockedMessage === null
       ) {
+        return "not-actionable";
+      }
+      if (!canSubmit()) {
+        setCompose(targetWorkspaceId, {
+          ...current,
+          error: SEND_BLOCKED_MESSAGE,
+        });
+        emit();
         return "not-actionable";
       }
       return runAction(

@@ -6,6 +6,21 @@ import {
   type WorkspaceRef,
 } from "./session";
 import { overviewView, type OverviewModel } from "./views";
+import { initialRealtimeSnapshot, type RealtimeSnapshot } from "./realtime";
+
+function liveRealtime(workspaceId: string): RealtimeSnapshot {
+  return {
+    ...initialRealtimeSnapshot(),
+    signedIn: true,
+    userId: "user-1",
+    workspaceId,
+    channelState: "live",
+    status: "live",
+    canSubmit: true,
+    lastSuccessfulRefreshAt: NOW,
+    lastSnapshotAppliedAt: NOW,
+  };
+}
 import {
   createWorkspaceStore,
   deriveAgentHealth,
@@ -444,6 +459,7 @@ function baseModel(overrides: Partial<OverviewModel> = {}): OverviewModel {
     inboxCompose: overrides.inboxCompose ?? { draft: "", lockedMessage: null, dedupKey: null, status: "idle", error: null, confirmed: null, conflict: null },
     inboxState: overrides.inboxState ?? "loaded",
     inboxError: overrides.inboxError ?? null,
+    realtime: overrides.realtime ?? liveRealtime(WS_A.id),
   };
 }
 
@@ -462,6 +478,7 @@ describe("overview view", () => {
       onRetryInbox: vi.fn(),
       onNewInboxMessage: vi.fn(),
       onRefreshInbox: vi.fn(),
+      onRefreshRealtime: vi.fn(),
     });
     document.body.append(view);
 
@@ -492,7 +509,7 @@ describe("overview view", () => {
           { agentId: "att-1", role: "subagent", status: "attention_needed", lastHeartbeatAt: secondsAgo(300) },
         ],
       }),
-      { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn(), onRefreshQuestions: vi.fn(), onQuestionDraftChange: vi.fn(), onSubmitQuestion: vi.fn(), onInboxDraftChange: vi.fn(), onSubmitInbox: vi.fn(), onRetryInbox: vi.fn(), onNewInboxMessage: vi.fn(), onRefreshInbox: vi.fn() },
+      { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn(), onRefreshQuestions: vi.fn(), onQuestionDraftChange: vi.fn(), onSubmitQuestion: vi.fn(), onInboxDraftChange: vi.fn(), onSubmitInbox: vi.fn(), onRetryInbox: vi.fn(), onNewInboxMessage: vi.fn(), onRefreshInbox: vi.fn(), onRefreshRealtime: vi.fn() },
     );
     document.body.append(view);
     const rows = [...view.querySelectorAll<HTMLLIElement>(".agent-row")];
@@ -521,7 +538,7 @@ describe("overview view", () => {
   });
 
   it("shows the zero-agents empty state with an explanation", () => {
-    const view = overviewView(baseModel(), { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn(), onRefreshQuestions: vi.fn(), onQuestionDraftChange: vi.fn(), onSubmitQuestion: vi.fn(), onInboxDraftChange: vi.fn(), onSubmitInbox: vi.fn(), onRetryInbox: vi.fn(), onNewInboxMessage: vi.fn(), onRefreshInbox: vi.fn() });
+    const view = overviewView(baseModel(), { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn(), onRefreshQuestions: vi.fn(), onQuestionDraftChange: vi.fn(), onSubmitQuestion: vi.fn(), onInboxDraftChange: vi.fn(), onSubmitInbox: vi.fn(), onRetryInbox: vi.fn(), onNewInboxMessage: vi.fn(), onRefreshInbox: vi.fn(), onRefreshRealtime: vi.fn() });
     expect(view.textContent).toContain("No agents seen yet");
     expect(view.textContent).toContain("heartbeat");
     expect(view.querySelector(".agent-row")).toBeNull();
@@ -541,6 +558,7 @@ describe("overview view", () => {
       onRetryInbox: vi.fn(),
       onNewInboxMessage: vi.fn(),
       onRefreshInbox: vi.fn(),
+      onRefreshRealtime: vi.fn(),
     });
     document.body.append(view);
     const alert = view.querySelector('[role="alert"]')!;
@@ -558,7 +576,7 @@ describe("overview view", () => {
       { agentId: "stale-main", role: "main", status: "online", lastHeartbeatAt: secondsAgo(10) },
       { agentId: "stale-sub", role: "subagent", status: "online", lastHeartbeatAt: secondsAgo(300) },
     ];
-    const handlers = { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn(), onRefreshQuestions: vi.fn(), onQuestionDraftChange: vi.fn(), onSubmitQuestion: vi.fn(), onInboxDraftChange: vi.fn(), onSubmitInbox: vi.fn(), onRetryInbox: vi.fn(), onNewInboxMessage: vi.fn(), onRefreshInbox: vi.fn() };
+    const handlers = { onSelectWorkspace: vi.fn(), onRetryAgents: vi.fn(), onRefreshBoard: vi.fn(), onRefreshQuestions: vi.fn(), onQuestionDraftChange: vi.fn(), onSubmitQuestion: vi.fn(), onInboxDraftChange: vi.fn(), onSubmitInbox: vi.fn(), onRetryInbox: vi.fn(), onNewInboxMessage: vi.fn(), onRefreshInbox: vi.fn(), onRefreshRealtime: vi.fn() };
     // Non-empty model: a regression painting snapshot rows during loading
     // (the state a same-selection refetch produces) must fail here.
     const loadingView = overviewView(
