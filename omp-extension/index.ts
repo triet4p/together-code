@@ -178,6 +178,7 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
       // new record below starts exactly one fresh loop each.
       const previous = sessions.get(sessionId);
       if (previous !== undefined) {
+        previous.binding.cancelPendingRegistration();
         await teardownSessionLifecycle({
           sessionId,
           agentId: previous.binding.agentId(),
@@ -227,6 +228,7 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
             other.binding.role === "main" &&
             (other.job !== null || other.lifecycle !== null)
           ) {
+            other.binding.cancelPendingRegistration();
             await teardownSessionLifecycle({
               sessionId: otherId,
               agentId: other.binding.agentId(),
@@ -285,6 +287,7 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
         const failed = own.record;
         sessions.delete(sessionId);
         own.record = null;
+        failed.binding.cancelPendingRegistration();
         await teardownSessionLifecycle({
           sessionId,
           agentId: failed.binding.agentId(),
@@ -346,6 +349,7 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
     // the map so identity rechecks fail at once.
     const alreadyDrained = old.lifecycle === null && old.job === null;
     sessions.delete(old.sessionId);
+    old.binding.cancelPendingRegistration();
     await teardownSessionLifecycle({
       sessionId: old.sessionId,
       agentId: old.binding.agentId(),
@@ -388,6 +392,9 @@ export default function (pi: ExtensionAPILike, deps: ExtensionDeps = {}): void {
     // gets no second offline write.
     sessions.delete(sessionId);
     const alreadyDrained = record.lifecycle === null && record.job === null;
+    // A pending registration retry must not outlive the session:
+    // cancel it before draining the loops below.
+    record.binding.cancelPendingRegistration();
     await teardownSessionLifecycle({
       sessionId,
       agentId: record.binding.agentId(),

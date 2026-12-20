@@ -1,7 +1,7 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   RegistrationError,
   SessionBinding,
@@ -23,6 +23,13 @@ afterEach(async () => {
 
 async function freshWorkspace(): Promise<string> {
   return mkdtemp(path.join(tmpdir(), "tc-ext-session-"));
+}
+
+/** The fetch rejection a deadline-fired internal abort produces. */
+function abortNamed(message = "The operation was aborted."): Error {
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
 }
 
 describe("mapAgentRole", () => {
@@ -135,4 +142,198 @@ describe("handleSessionStart + registration", () => {
     expect(third.daemonPid).toBe(2222);
     expect(daemon2?.calls.agentRegister).toBe(1);
   }, 20_000);
+});
+
+describe("bounded register retry after an aborted attempt", () => {
+  const FAST_RETRY = {
+    maxAttempts: 3,
+    timeoutMs: 1_000,
+    baseDelayMs: 1,
+    maxDelayMs: 2,
+    deadlineMs: 5_000,
+  } as const;
+
+  it("registers on retry when the first register attempt aborts after a healthy cold-spawn ensure", async () => {
+    const dir = await freshWorkspace();
+    const logs: string[] = [];
+    let registerAttempts = 0;
+    const fetchImpl = async (input: string, init?: RequestInit): Promise<Response> => {
+      if (input.endsWith("/agents/register")) {
+        registerAttempts++;
+        if (registerAttempts === 1) throw abortNamed();
+      }
+      return fetch(input, init);
+    };
+    const spawner: Spawner = async () => {
+      daemon = await startFakeDaemon(dir);
+    };
+    const binding = await handleSessionStart(
+      {
+        cwd: dir,
+        agent: { kind: "main" },
+        sessionManager: { getSessionId: () => "session-abort-recover" },
+      },
+      {
+        ensure: { spawner, fetchImpl, logger: () => undefined, spawnTimeoutMs: 10_000 },
+        logger: (message) => logs.push(message),
+        registerRetry: FAST_RETRY,
+      },
+    );
+    // One aborted attempt, one landed retry — identical upsert payload,
+    // session complement only after the agent write succeeded.
+    expect(registerAttempts).toBe(2);
+    expect(logs.some((m) => m.includes("register attempt aborted or unreachable; retrying"))).toBe(true);
+    expect(daemon?.calls.agentRegister).toBe(1);
+    expect(daemon?.calls.order).toEqual(["agents/register", "sessions/register"]);
+    expect(binding.registration?.sessionId).toBe("session-abort-recover");
+    // The tools path works on the recovered registration, no /new needed.
+    const client = await binding.getClient();
+    await expect(client.listTasks()).resolves.toEqual({ tasks: [] });
+  });
+
+  it("fails loud and bounded when every register attempt aborts, then recovers on a later ensure", async () => {
+    const dir = await freshWorkspace();
+    const logs: string[] = [];
+    let registerAttempts = 0;
+    let failRegisters = true;
+    const fetchImpl = async (input: string, init?: RequestInit): Promise<Response> => {
+      if (input.endsWith("/agents/register")) {
+        registerAttempts++;
+        if (failRegisters) throw abortNamed();
+      }
+      return fetch(input, init);
+    };
+    const spawner: Spawner = async () => {
+      daemon = await startFakeDaemon(dir);
+    };
+    const binding = new SessionBinding({
+      workspaceDir: dir,
+      sessionId: "session-exhaust",
+      role: "main",
+      ensure: { spawner, fetchImpl, logger: () => undefined, spawnTimeoutMs: 10_000 },
+      logger: (message) => logs.push(message),
+      registerRetry: FAST_RETRY,
+    });
+    const started = Date.now();
+    const err = await binding.ensureRegistered().catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(3_000); // bounded: never hangs
+    expect(registerAttempts).toBe(3); // exactly maxAttempts, no more
+    expect(err).toBeInstanceOf(RegistrationError);
+    expect((err as RegistrationError).stage).toBe("agent-register");
+    expect((err as RegistrationError).healthyListener).toBe(true);
+    expect(logs.some((m) => m.includes("register retry exhausted"))).toBe(true);
+    // Never silently registered, complement never ran as a fallback.
+    expect(binding.registration).toBeNull();
+    expect(daemon?.calls.sessionRegister).toBe(0);
+
+    // A later ensure re-runs the bounded sequence from scratch (the
+    // binding is not wedged) and registers once the transport recovers.
+    failRegisters = false;
+    const recovered = await binding.ensureRegistered();
+    expect(recovered.sessionId).toBe("session-exhaust");
+    expect(daemon?.calls.agentRegister).toBe(1);
+    expect(daemon?.calls.sessionRegister).toBe(1);
+  });
+
+  it("does not let the short health-probe timeout govern a slow cold register write", async () => {
+    const dir = await freshWorkspace();
+    const spawner: Spawner = async () => {
+      daemon = await startFakeDaemon(dir, { agentRegisterDelayMs: 350 });
+    };
+    const binding = await handleSessionStart(
+      {
+        cwd: dir,
+        agent: { kind: "main" },
+        sessionManager: { getSessionId: () => "session-slow-register" },
+      },
+      {
+        // Health answers fast locally, but 100ms is far below the 350ms
+        // register write: inheriting it as the client default would
+        // abort the single attempt.
+        ensure: { spawner, logger: () => undefined, spawnTimeoutMs: 10_000, healthTimeoutMs: 100 },
+        registerRetry: { maxAttempts: 1 },
+      },
+    );
+    expect(binding.registration?.sessionId).toBe("session-slow-register");
+    expect(daemon?.calls.agentRegister).toBe(1);
+  }, 20_000);
+
+  it("serializes concurrent ensureRegistered callers into one registration sequence", async () => {
+    const dir = await freshWorkspace();
+    let registerAttempts = 0;
+    let activeRegisters = 0;
+    let maxActiveRegisters = 0;
+    const fetchImpl = async (input: string, init?: RequestInit): Promise<Response> => {
+      if (!input.endsWith("/agents/register")) return fetch(input, init);
+      registerAttempts++;
+      activeRegisters++;
+      maxActiveRegisters = Math.max(maxActiveRegisters, activeRegisters);
+      try {
+        if (registerAttempts === 1) throw abortNamed();
+        return await fetch(input, init);
+      } finally {
+        activeRegisters--;
+      }
+    };
+    const spawner: Spawner = async () => {
+      daemon = await startFakeDaemon(dir);
+    };
+    const binding = new SessionBinding({
+      workspaceDir: dir,
+      sessionId: "session-concurrent",
+      role: "main",
+      ensure: { spawner, fetchImpl, logger: () => undefined, spawnTimeoutMs: 10_000 },
+      logger: () => undefined,
+      registerRetry: FAST_RETRY,
+    });
+    const [first, second] = await Promise.all([
+      binding.ensureRegistered(),
+      binding.ensureRegistered(),
+    ]);
+    expect(second).toBe(first); // same joined sequence, same result
+    expect(registerAttempts).toBe(2); // one abort + one retry, not per-caller sequences
+    expect(maxActiveRegisters).toBe(1);
+    expect(daemon?.calls.agentRegister).toBe(1);
+    expect(daemon?.calls.sessionRegister).toBe(1);
+  });
+
+  it("cancelPendingRegistration stops a hung register attempt without retrying", async () => {
+    const dir = await freshWorkspace();
+    let registerAttempts = 0;
+    const fetchImpl = async (input: string, init?: RequestInit): Promise<Response> => {
+      if (!input.endsWith("/agents/register")) return fetch(input, init);
+      registerAttempts++;
+      const { promise, reject } = Promise.withResolvers<Response>();
+      const signal = init?.signal ?? undefined;
+      if (signal === undefined || signal.aborted) {
+        reject(abortNamed());
+      } else {
+        signal.addEventListener("abort", () => reject(abortNamed()), { once: true });
+      }
+      return await promise;
+    };
+    const spawner: Spawner = async () => {
+      daemon = await startFakeDaemon(dir);
+    };
+    const binding = new SessionBinding({
+      workspaceDir: dir,
+      sessionId: "session-cancelled",
+      role: "main",
+      ensure: { spawner, fetchImpl, logger: () => undefined, spawnTimeoutMs: 10_000 },
+      logger: () => undefined,
+      registerRetry: FAST_RETRY,
+    });
+    const outcome = binding.ensureRegistered().then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await vi.waitFor(() => expect(registerAttempts).toBe(1));
+    binding.cancelPendingRegistration();
+    const err = await outcome;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).name).toBe("AbortError");
+    expect(registerAttempts).toBe(1); // cancellation is not retried
+    expect(binding.registration).toBeNull();
+    expect(daemon?.calls.sessionRegister).toBe(0);
+  });
 });

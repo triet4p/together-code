@@ -238,9 +238,11 @@ async function probe(
   const discovery = await loadDiscovery(workspaceDir);
   if (discovery.endpoint === null) return null;
   const token = await readTokenFile(discovery.endpoint.tokenFile);
+  // The health deadline is per-call (client.health below); the client's
+  // own default must govern register/tool writes, whose cold-daemon
+  // upstream waits routinely exceed a health probe's budget.
   const client = new DaemonClient(discovery.endpoint.baseUrl, token, {
     ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-    timeoutMs: deps.healthTimeoutMs,
   });
   const expected = discovery.identityWorkspaceId ?? discovery.endpoint.workspaceId;
   let health: HealthPayload;

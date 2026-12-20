@@ -28,6 +28,8 @@ export interface FakeDaemonOptions {
   failUnregister?: boolean;
   /** Delay answering POST /agents/shutdown (simulates a wedged daemon write). */
   shutdownDelayMs?: number;
+  /** Delay answering POST /agents/register (simulates a slow cold-daemon write). */
+  agentRegisterDelayMs?: number;
 }
 
 export interface FakeDaemon {
@@ -119,15 +121,23 @@ export async function startFakeDaemon(
           send(502, { error: "upstream request failed" });
           return;
         }
-        const b = body as { session_id: string; role: string };
-        send(200, {
-          id: 7,
-          workspace_id: workspaceId,
-          agent_id: b.session_id,
-          role: b.role,
-          session_id: b.session_id,
-          status: "online",
-        });
+        const respond = (): void => {
+          if (res.destroyed) return;
+          const b = body as { session_id: string; role: string };
+          send(200, {
+            id: 7,
+            workspace_id: workspaceId,
+            agent_id: b.session_id,
+            role: b.role,
+            session_id: b.session_id,
+            status: "online",
+          });
+        };
+        if ((opts.agentRegisterDelayMs ?? 0) > 0) {
+          setTimeout(respond, opts.agentRegisterDelayMs);
+        } else {
+          respond();
+        }
         return;
       }
       if (req.method === "POST" && url === "/sessions/register") {

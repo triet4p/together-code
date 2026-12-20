@@ -55,14 +55,26 @@ never stops it.
   `POST /sessions/register` (transport complement, only after the agent
   write succeeds). Agent-write failure is a registration failure even when
   the listener is healthy.
+- Register attempts are bounded-retried by the session binding under its
+  own abort signal (never a host handler signal): a per-attempt timeout
+  (independent of the short health-probe timeout, which governs health
+  calls only), exponential backoff, and a total deadline. An attempt that
+  aborts or is unreachable after a healthy ensure — e.g. a cold daemon's
+  first upstream write outlasting one attempt — is retried with the
+  identical upsert payload, so the first-ever session registers without
+  needing `/new`. HTTP answers and payload mismatches are never retried;
+  exhausting the bounds fails loud as a registration failure (never
+  silently registered, never completed via `/sessions/register`), and
+  session teardown cancels any pending retry.
 - Role mapping: OMP `main` → daemon `main`; OMP `sub` → daemon `subagent`;
   any other kind is an error.
 - Later tools/jobs call the session-bound `ensureRegistered()` (exported
   from `src/session/start.ts`, also `ensureActiveRegistration()` from
   `index.ts`): after daemon loss it re-ensures and re-registers the same
-  session payload before use. Repeating registration is safe because
-  `/agents/register` is an upsert keyed by `(workspace_id, agent_id =
-  session_id)`.
+  session payload before use, and concurrent callers join the single
+  in-flight registration instead of registering twice. Repeating
+  registration is safe because `/agents/register` is an upsert keyed by
+  `(workspace_id, agent_id = session_id)`.
 
 ## Tools
 

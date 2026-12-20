@@ -315,19 +315,29 @@ export class DaemonClient {
     return this.request<HealthPayload>("health", "GET", "/health", undefined, timeoutMs);
   }
 
-  async registerAgent(input: {
-    sessionId: string;
-    role: string;
-    workspaceId?: string;
-    agentId?: string;
-  }): Promise<AgentRow> {
+  async registerAgent(
+    input: {
+      sessionId: string;
+      role: string;
+      workspaceId?: string;
+      agentId?: string;
+    },
+    opts: RequestCallOptions = {},
+  ): Promise<AgentRow> {
     const body: Record<string, unknown> = {
       session_id: input.sessionId,
       role: input.role,
     };
     if (input.workspaceId !== undefined) body["workspace_id"] = input.workspaceId;
     if (input.agentId !== undefined) body["agent_id"] = input.agentId;
-    return this.request<AgentRow>("register agent", "POST", "/agents/register", body);
+    return this.request<AgentRow>(
+      "register agent",
+      "POST",
+      "/agents/register",
+      body,
+      opts.timeoutMs,
+      opts.signal,
+    );
   }
 
   async createTask(body: CreateTaskBody): Promise<TaskRow> {
@@ -470,14 +480,24 @@ export class DaemonClient {
     );
   }
 
-  async registerSession(input: {
-    sessionId: string;
-    role: string;
-  }): Promise<Record<string, unknown>> {
-    return this.request<Record<string, unknown>>("register session", "POST", "/sessions/register", {
-      session_id: input.sessionId,
-      role: input.role,
-    });
+  async registerSession(
+    input: {
+      sessionId: string;
+      role: string;
+    },
+    opts: RequestCallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      "register session",
+      "POST",
+      "/sessions/register",
+      {
+        session_id: input.sessionId,
+        role: input.role,
+      },
+      opts.timeoutMs,
+      opts.signal,
+    );
   }
 
   /**

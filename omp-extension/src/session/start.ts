@@ -18,8 +18,28 @@
 // converges on the same row/registry entry, so ensureRegistered may
 // safely re-register the identical payload — it never replays a
 // different mutation.
+//
+// Register-attempt bounds: a cold daemon's first upstream write can
+// outlast a single attempt — the attempt's own deadline fires and its
+// fetch aborts while the daemon is still writing. Each register call
+// therefore runs under the binding's own AbortController (never a host
+// handler signal) with a per-attempt timeout, bounded retries on
+// abort/unreachable failures only, exponential backoff, and a total
+// deadline inside the host's 30s dispatched-handler budget. Exhaustion
+// throws RegistrationError and never marks the session registered;
+// HTTP answers and payload mismatches are never retried. Cancelling
+// the binding (session teardown) aborts the in-flight attempt and
+// stops the loop at once; the abort surfaces as an AbortError, not a
+// registration verdict. Concurrent ensureRegistered callers join the
+// single in-flight sequence instead of registering twice.
 import { ensureDaemon, type DaemonConnection, type EnsureOptions, type Logger } from "../daemon/launcher.js";
-import type { AgentRow, DaemonClient } from "../daemon/client.js";
+import {
+  abortError,
+  DaemonUnreachableError,
+  isAbortError,
+  type AgentRow,
+  type DaemonClient,
+} from "../daemon/client.js";
 import type { ExtensionContextLike } from "../types.js";
 
 export type DaemonRole = "main" | "subagent";
@@ -32,6 +52,61 @@ export function mapAgentRole(kind: string): DaemonRole {
 }
 
 export type RegistrationStage = "agent-register" | "session-register";
+
+/** Bounded retry policy for one register call (agent or session). */
+export interface RegisterRetryOptions {
+  /** Total attempts including the first. Default 4. */
+  maxAttempts?: number;
+  /** Per-attempt deadline in ms. Default 10_000 (the client default). */
+  timeoutMs?: number;
+  /** First backoff delay in ms; doubles per attempt. Default 250. */
+  baseDelayMs?: number;
+  /** Backoff ceiling in ms. Default 2_000. */
+  maxDelayMs?: number;
+  /** Total window for one register call in ms, across attempts.
+   * Default 25_000 — inside the host's 30s dispatched-handler budget. */
+  deadlineMs?: number;
+}
+
+const DEFAULT_REGISTER_RETRY: Required<RegisterRetryOptions> = {
+  maxAttempts: 4,
+  timeoutMs: 10_000,
+  baseDelayMs: 250,
+  maxDelayMs: 2_000,
+  deadlineMs: 25_000,
+};
+
+function resolveRegisterRetry(opts: RegisterRetryOptions): Required<RegisterRetryOptions> {
+  const resolved = { ...DEFAULT_REGISTER_RETRY, ...opts };
+  if (!Number.isInteger(resolved.maxAttempts) || resolved.maxAttempts < 1) {
+    throw new Error(`register retry maxAttempts must be a positive integer, got ${resolved.maxAttempts}`);
+  }
+  if (
+    !(resolved.timeoutMs > 0) ||
+    !(resolved.deadlineMs > 0) ||
+    resolved.baseDelayMs < 0 ||
+    resolved.maxDelayMs < 0
+  ) {
+    throw new Error("register retry timeoutMs/deadlineMs must be positive and delays non-negative");
+  }
+  return resolved;
+}
+
+/** Sleep that resolves promptly when `signal` aborts (caller rechecks). */
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return Promise.resolve();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(() => {
+    signal.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  const onAbort = (): void => {
+    clearTimeout(timer);
+    resolve();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  return promise;
+}
 
 export class RegistrationError extends Error {
   readonly stage: RegistrationStage;
@@ -67,6 +142,7 @@ export interface SessionBindingOptions {
   role: DaemonRole;
   ensure?: EnsureOptions;
   logger?: Logger;
+  registerRetry?: RegisterRetryOptions;
 }
 
 export class SessionBinding {
@@ -75,6 +151,11 @@ export class SessionBinding {
   readonly role: DaemonRole;
   private readonly ensureOpts: EnsureOptions;
   private readonly logger: Logger | undefined;
+  private readonly registerRetry: Required<RegisterRetryOptions>;
+  /** Owned by this binding, never by a host handler: one controller
+   * governs every register attempt; teardown aborts it. */
+  private readonly registrationController = new AbortController();
+  private inFlightRegistration: Promise<RegistrationResult> | null = null;
   private connection: DaemonConnection | null = null;
   registration: RegistrationResult | null = null;
 
@@ -84,6 +165,7 @@ export class SessionBinding {
     this.role = opts.role;
     this.ensureOpts = opts.ensure ?? {};
     this.logger = opts.logger;
+    this.registerRetry = resolveRegisterRetry(opts.registerRetry ?? {});
   }
 
   private log(message: string, fields?: Record<string, unknown>): void {
@@ -98,6 +180,32 @@ export class SessionBinding {
    * re-registered (idempotent upsert, same payload) before use.
    */
   async ensureRegistered(): Promise<RegistrationResult> {
+    // Concurrent callers (tools, heartbeat, inbox during a daemon-loss
+    // re-register) join the one in-flight sequence — never a second,
+    // racing registration of the same payload.
+    if (this.inFlightRegistration !== null) return this.inFlightRegistration;
+    const run = this.ensureRegisteredOnce();
+    this.inFlightRegistration = run;
+    try {
+      return await run;
+    } finally {
+      if (this.inFlightRegistration === run) this.inFlightRegistration = null;
+    }
+  }
+
+  /**
+   * Cancel any in-flight registration attempt and its pending
+   * retries: session teardown calls this so a departing session never
+   * registers (or re-registers) after its record is gone. The waiting
+   * caller sees an AbortError, never a registration verdict. A
+   * cancelled binding is dead — teardown discards it.
+   */
+  cancelPendingRegistration(): void {
+    this.registrationController.abort();
+  }
+
+  private async ensureRegisteredOnce(): Promise<RegistrationResult> {
+    if (this.registrationController.signal.aborted) throw abortError();
     if (this.connection !== null && this.registration !== null) {
       const cached = await this.freshCacheHit(this.connection);
       if (cached !== null) return cached;
@@ -168,15 +276,70 @@ export class SessionBinding {
     return null;
   }
 
+  /**
+   * One register call under the bounded retry policy: the binding's
+   * own signal plus a fresh per-attempt timeout (clipped to the total
+   * deadline), retrying only failures where the transport never
+   * completed — the attempt deadline fired (unreachable/abort) while
+   * this binding is still live. An HTTP answer is definitive and
+   * never retried. Exhaustion rethrows the last failure for the
+   * caller to wrap; teardown cancellation throws AbortError at once.
+   */
+  private async registerWithRetry<T>(
+    stage: RegistrationStage,
+    call: (signal: AbortSignal, timeoutMs: number) => Promise<T>,
+  ): Promise<T> {
+    const signal = this.registrationController.signal;
+    const { maxAttempts, timeoutMs, baseDelayMs, maxDelayMs, deadlineMs } = this.registerRetry;
+    const deadline = Date.now() + deadlineMs;
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (signal.aborted) throw abortError();
+      const remainingMs = deadline - Date.now();
+      if (attempt > 1 && remainingMs <= 0) break;
+      try {
+        return await call(signal, Math.min(timeoutMs, remainingMs));
+      } catch (err) {
+        lastError = err;
+        if (signal.aborted) throw abortError();
+        if (!(err instanceof DaemonUnreachableError || isAbortError(err))) throw err;
+        if (attempt === maxAttempts) break;
+        const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+        this.log("register attempt aborted or unreachable; retrying", {
+          stage,
+          attempt,
+          next_attempt: attempt + 1,
+          delay_ms: delayMs,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        await abortableDelay(delayMs, signal);
+        if (signal.aborted) throw abortError();
+        if (Date.now() >= deadline) break;
+      }
+    }
+    this.log("register retry exhausted", {
+      stage,
+      attempts: maxAttempts,
+      error: lastError instanceof Error ? lastError.message : String(lastError),
+    });
+    throw lastError ?? abortError();
+  }
+
   private async registerOn(conn: DaemonConnection): Promise<RegistrationResult> {
     let agentRow: AgentRow;
     try {
-      agentRow = await conn.client.registerAgent({
-        sessionId: this.sessionId,
-        role: this.role,
-        workspaceId: conn.workspaceId,
-      });
+      agentRow = await this.registerWithRetry("agent-register", (signal, timeoutMs) =>
+        conn.client.registerAgent(
+          {
+            sessionId: this.sessionId,
+            role: this.role,
+            workspaceId: conn.workspaceId,
+          },
+          { signal, timeoutMs },
+        ),
+      );
     } catch (err) {
+      if (isAbortError(err)) throw err; // teardown cancellation, not a verdict
       // Registration failure is distinct from a healthy listener: health
       // succeeded inside ensureDaemon, but the agent write did not land.
       // Do not fall back to /sessions/register as an alternate success.
@@ -199,8 +362,14 @@ export class SessionBinding {
       );
     }
     try {
-      await conn.client.registerSession({ sessionId: this.sessionId, role: this.role });
+      await this.registerWithRetry("session-register", (signal, timeoutMs) =>
+        conn.client.registerSession(
+          { sessionId: this.sessionId, role: this.role },
+          { signal, timeoutMs },
+        ),
+      );
     } catch (err) {
+      if (isAbortError(err)) throw err; // teardown cancellation, not a verdict
       throw new RegistrationError("session-register", true, err, agentRow);
     }
     return {
@@ -218,6 +387,7 @@ export class SessionBinding {
 export interface SessionStartDeps {
   ensure?: EnsureOptions;
   logger?: Logger;
+  registerRetry?: RegisterRetryOptions;
 }
 
 /**
@@ -241,6 +411,7 @@ export async function handleSessionStart(
     role,
     ...(deps.ensure !== undefined ? { ensure: deps.ensure } : {}),
     ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+    ...(deps.registerRetry !== undefined ? { registerRetry: deps.registerRetry } : {}),
   });
   await binding.ensureRegistered();
   return binding;
