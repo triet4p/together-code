@@ -220,6 +220,10 @@ function overviewModel(overrides: Partial<OverviewModel> = {}): OverviewModel {
     questionsState: "loaded",
     questionsError: null,
     nowMs: NOW,
+    inboxSent: [],
+    inboxCompose: { draft: "", lockedMessage: null, dedupKey: null, status: "idle", error: null, confirmed: null, conflict: null },
+    inboxState: "loaded",
+    inboxError: null,
     ...overrides,
   };
 }
@@ -232,6 +236,11 @@ function overviewHandlers(): OverviewHandlers {
     onRefreshQuestions: vi.fn(),
     onQuestionDraftChange: vi.fn(),
     onSubmitQuestion: vi.fn(),
+    onInboxDraftChange: vi.fn(),
+    onSubmitInbox: vi.fn(),
+    onRetryInbox: vi.fn(),
+    onNewInboxMessage: vi.fn(),
+    onRefreshInbox: vi.fn(),
   };
 }
 

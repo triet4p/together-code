@@ -24,6 +24,12 @@ import {
   type QuestionSubmitState,
   type QuestionsLoadState,
 } from "./questions";
+import type {
+  InboxComposeState,
+  InboxLoadState,
+  InboxRow,
+} from "./inbox";
+import { inboxSectionView } from "./inbox-view";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tagName: K,
@@ -54,6 +60,11 @@ export interface OverviewHandlers {
   onRefreshQuestions(): void;
   onQuestionDraftChange(questionId: number, draft: string): void;
   onSubmitQuestion(questionId: number, answer: string): void;
+  onInboxDraftChange(draft: string): void;
+  onSubmitInbox(message: string): void;
+  onRetryInbox(): void;
+  onNewInboxMessage(): void;
+  onRefreshInbox(): void;
 }
 
 export interface OverviewModel {
@@ -70,6 +81,10 @@ export interface OverviewModel {
   questionsState: QuestionsLoadState;
   questionsError: string | null;
   nowMs: number;
+  inboxSent: readonly InboxRow[];
+  inboxCompose: InboxComposeState;
+  inboxState: InboxLoadState;
+  inboxError: string | null;
 }
 
 function timeElement(className: string, iso: string | null): HTMLSpanElement {
@@ -554,6 +569,7 @@ export function overviewView(model: OverviewModel, handlers: OverviewHandlers): 
   }
   view.append(agentsSection);
   view.append(questionsSectionView(model, handlers));
+  view.append(inboxSectionView(model, handlers));
   view.append(boardSectionView(model, handlers));
   return view;
 }

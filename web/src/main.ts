@@ -1,6 +1,7 @@
 import { createBoardStore, type BoardClientLike } from "./board";
 import { readPublicConfig } from "./config";
 import { createQuestionsStore, type QuestionsClientLike } from "./questions";
+import { createInboxStore, type InboxClientLike } from "./inbox";
 import { ROUTES, routeFromHash } from "./router";
 import { createSessionManager, type SessionSnapshot } from "./session";
 import { createBrowserClient } from "./supabase-client";
@@ -44,6 +45,10 @@ const boardStore = createBoardStore({
 });
 const questionsStore = createQuestionsStore({
   client: client as unknown as QuestionsClientLike | null,
+  guard: manager,
+});
+const inboxStore = createInboxStore({
+  client: client as unknown as InboxClientLike | null,
   guard: manager,
 });
 
@@ -90,6 +95,12 @@ function render(): void {
     focusQuestionId !== undefined ? activeElement instanceof HTMLTextAreaElement ? activeElement.selectionStart : null : null;
   const focusEnd =
     focusQuestionId !== undefined ? activeElement instanceof HTMLTextAreaElement ? activeElement.selectionEnd : null : null;
+  const focusInbox =
+    activeElement instanceof HTMLTextAreaElement &&
+    activeElement.classList.contains("inbox-compose-input") &&
+    activeElement.id === "inbox-message";
+  const inboxFocusStart = focusInbox && activeElement instanceof HTMLTextAreaElement ? activeElement.selectionStart : null;
+  const inboxFocusEnd = focusInbox && activeElement instanceof HTMLTextAreaElement ? activeElement.selectionEnd : null;
   const snapshot = manager.getSnapshot();
   const state = snapshot.state;
   renderAuthArea(snapshot);
@@ -141,6 +152,10 @@ function render(): void {
               questionsState: questionsStore.getSnapshot().state,
               questionsError: questionsStore.getSnapshot().error,
               nowMs: Date.now(),
+              inboxSent: inboxStore.getSnapshot().sent,
+              inboxCompose: inboxStore.getSnapshot().compose,
+              inboxState: inboxStore.getSnapshot().state,
+              inboxError: inboxStore.getSnapshot().error,
             },
             {
               onSelectWorkspace: (workspaceId) => {
@@ -161,9 +176,40 @@ function render(): void {
               onSubmitQuestion: (questionId, answer) => {
                 void questionsStore.submitAnswer(questionId, answer);
               },
+              onInboxDraftChange: (draft) => {
+                inboxStore.updateDraft(draft);
+              },
+              onSubmitInbox: (message) => {
+                void inboxStore.send(message);
+              },
+              onRetryInbox: () => {
+                void inboxStore.retrySend();
+              },
+              onNewInboxMessage: () => {
+                inboxStore.newMessage();
+              },
+              onRefreshInbox: () => {
+                inboxStore.retry();
+              },
             },
           ),
     );
+  }
+
+  if (focusInbox) {
+    const restoredInbox = viewRoot.querySelector<HTMLTextAreaElement>(
+      "textarea.inbox-compose-input#inbox-message",
+    );
+    if (restoredInbox !== null && !restoredInbox.readOnly) {
+      restoredInbox.focus();
+      if (inboxFocusStart !== null && inboxFocusEnd !== null) {
+        try {
+          restoredInbox.setSelectionRange(inboxFocusStart, inboxFocusEnd);
+        } catch {
+          // Caret restore is best-effort; the draft text is already kept.
+        }
+      }
+    }
   }
 
   if (focusQuestionId !== undefined) {
@@ -211,6 +257,7 @@ manager.subscribe((snapshot) => {
   if (state.kind === "signed-in") {
     if (lastSignedInUserId !== null && lastSignedInUserId !== state.user.id) {
       workspaceStore.invalidate();
+      inboxStore.invalidate();
     }
     lastSignedInUserId = state.user.id;
     workspaceStore.syncWorkspaces(state.workspaces);
@@ -218,6 +265,7 @@ manager.subscribe((snapshot) => {
     workspaceStore.invalidate(false);
   } else {
     workspaceStore.invalidate();
+    inboxStore.invalidate();
     if (state.kind === "signed-out") {
       lastSignedInUserId = null;
     }
@@ -231,9 +279,11 @@ manager.subscribe(render);
 workspaceStore.subscribe((snapshot) => {
   boardStore.syncSelection(snapshot.selection?.id ?? null);
   questionsStore.syncSelection(snapshot.selection?.id ?? null);
+  inboxStore.syncSelection(snapshot.selection?.id ?? null);
 });
 boardStore.subscribe(render);
 questionsStore.subscribe(render);
+inboxStore.subscribe(render);
 workspaceStore.subscribe(render);
 window.addEventListener("hashchange", render);
 // Ages/labels recompute locally every tick; heartbeats are NOT refetched.

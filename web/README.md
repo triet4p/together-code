@@ -194,6 +194,54 @@ stays answerable; a future deadline shows the deadline and the time
 remaining. Switching workspace or signing out drops any in-flight
 submission result for the previous selection/identity.
 
+## Inbox
+
+Below the pending questions, the Overview also shows **Send a message**
+for the selected workspace: a labelled message box (character count
+against the 4000-character limit, judged after trimming — the same rule
+the server enforces) and a **Send** button. Blank or over-long messages
+are rejected in the browser without contacting the server, and the
+button is disabled while a send is in flight, so a double tap cannot
+send twice from this client. Under the compose box, **Sent messages**
+lists the selected workspace's recent messages with their status and
+times; the list refreshes when you switch workspace, after a confirmed
+send, or via its Refresh button.
+
+Delivery is workspace-level: a message goes to the selected workspace
+as a whole, never to a chosen agent or session. Whichever main session
+is currently connected for that workspace picks it up when running —
+there is no target picker, and the phone never picks an agent for you.
+
+Status labels in the compose outcome and the sent list are taken from
+the stored row:
+
+- **Queued** — the row was recorded (`pending`). Queued — the agent
+  picks this up when running; queued does not mean delivered/acked.
+  Nothing is promised about how soon, or whether, a running agent will
+  act on it.
+- **delivered** / **acked** — shown as stored once the receiving side
+  has taken the message / confirmed the handoff. The phone itself
+  never marks a message delivered or acked.
+
+Each **Send** is one intentional message action. If its result is
+uncertain (for example the connection dropped), the app first reads the
+stored message back before deciding what to show: a stored message
+matching yours shows as **Queued**; no stored message shows a retryable
+error and **Retry** resends that same action — retrying never creates a
+second copy just because the first attempt's reply was lost. If the
+stored message for that action differs from yours, both are shown
+read-only with an explanation and nothing is overwritten; choose
+**New message** to abandon that action and write a fresh one. After a
+message is Queued, **New message** clears the compose box, and sending
+the same text again from there is a new intentional message (a second
+row). Drafts are kept per workspace in memory only while the app stays
+open; switching workspace or signing out drops any in-flight result,
+and signing out forgets drafts.
+
+The phone never writes the `inbox` table directly and never changes a
+message's status: sends go only through the server-side
+`owner_enqueue_inbox` operation, scoped to the selected workspace.
+
 ## Service worker and cache scope
 
 `public/sw.js` is served from the site root in production builds and
@@ -314,6 +362,8 @@ src/
   session.ts          session state machine + epoch in-flight guard
   workspaces.ts       workspace selection store + agent health/freshness rule
   board.ts            read-only progress board fetch/mapping/store
+  inbox.ts            inbox compose/send store: dedup-key sends, readback reconciliation, sent list
+  inbox-view.ts       inbox compose form and sent-list views
   styles.css          responsive shell styles (light/dark)
 vite.config.ts        optional local-HTTPS dev/preview via env cert paths
 ```
