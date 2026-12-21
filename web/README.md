@@ -479,6 +479,29 @@ These checks prove the build, manifest, and worker file are servable. They
 are **not** phone proof: real-phone launch/install and worker activation on a
 trusted HTTPS origin must still be done on the owner's device (Option A).
 
+## Integrated phone smoke (live gate, not part of `npm test`)
+
+`test/smoke/` holds the repeatable live harness for the integrated
+phone-to-agent flows (progress, ask answer, inbox send, network
+interruption) plus its runbook and acceptance matrix:
+[`test/smoke/README.md`](test/smoke/README.md). It provisions isolated
+fixture workspaces/users and real per-workspace daemons against the
+live project, keeps every accepted actor step on its real actor (phone
+owner / live agent session), and tears down exactly what it created
+with an absence proof. Prerequisites include a deployed trusted-HTTPS
+app URL (record it as `SMOKE_APP_URL`; see the hosting/env notes above)
+and the phone install steps in "Option A". From `web/`:
+
+```bash
+npm run smoke:up                          # provision one isolated run + daemons
+npm run smoke:check -- --run <id> --agent <agent_id>   # redacted live readbacks
+npm run smoke:drive -- --run <id> --mode observe       # real RPC session + trace correlation
+npm run smoke:down -- --run <id>          # teardown + zero-residue proof
+```
+
+Desktop-browser or component evidence for these flows is lower-tier
+fallback only and never substitutes for the installed-phone run.
+
 ## Layout
 
 ```
@@ -502,4 +525,5 @@ src/
   inbox-view.ts       inbox compose form and sent-list views
   styles.css          responsive shell styles (light/dark)
 vite.config.ts        optional local-HTTPS dev/preview via env cert paths
+test/smoke/           live phone-smoke harness + runbook (separate from fast tests)
 ```

@@ -12,7 +12,11 @@
     "test": "vitest run",
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "smoke:up": "tsc -p test/smoke/tsconfig.smoke.json && node ../.tmp/smoke-build/test/smoke/fixture-up.js",
+    "smoke:down": "tsc -p test/smoke/tsconfig.smoke.json && node ../.tmp/smoke-build/test/smoke/fixture-down.js",
+    "smoke:check": "tsc -p test/smoke/tsconfig.smoke.json && node ../.tmp/smoke-build/test/smoke/check.js",
+    "smoke:drive": "tsc -p test/smoke/tsconfig.smoke.json && node ../.tmp/smoke-build/test/smoke/drive.js"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

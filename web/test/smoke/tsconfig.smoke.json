@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": false,
+    "sourceMap": false,
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2024"],
+    "types": ["node"],
+    "typeRoots": ["../../node_modules/@types"],
+    "outDir": "../../../.tmp/smoke-build/test/smoke",
+    "rootDir": "."
+  },
+  "include": ["*.ts"]
+}
