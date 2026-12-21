@@ -1,0 +1,11 @@
+# Minimal Supabase CLI configuration.
+#
+# Only the push-sender function is declared: it authenticates callers via
+# the x-webhook-secret header (checked constant-time, fail-closed when
+# unset), not via a Supabase JWT — the pg_net trigger that invokes it has
+# no Authorization header to verify. Everything else stays at CLI
+# defaults; the migration runner does not read this file.
+project_id = "gimxoeyncxbwmniacyke"
+
+[functions.push-sender]
+verify_jwt = false

@@ -15,3 +15,13 @@ export const ROUTES: readonly Route[] = [
 export function routeFromHash(hash: string): RouteName {
   return hash === "#/settings" ? "settings" : "overview";
 }
+
+/**
+ * Push notifications deep-link to `/#questions`: still the Overview
+ * route, but the app scrolls its pending-questions section into view.
+ */
+export const QUESTIONS_HASH = "#questions";
+
+export function isQuestionsHash(hash: string): boolean {
+  return hash === QUESTIONS_HASH;
+}

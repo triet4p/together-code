@@ -302,7 +302,7 @@ and only on secure origins. Registration failure is non-fatal: the shell
 renders and navigates without a worker.
 
 Cache scope is intentionally narrow. The versioned cache
-(`together-code-shell-v1`) may contain only:
+(`together-code-shell-v2`) may contain only:
 
 - the HTML shell (`/` and `/index.html`),
 - `/manifest.webmanifest` and `/favicon.svg`,
@@ -323,6 +323,89 @@ network-first, so a new deploy is picked up on reload. Bump `SHELL_CACHE` in
 `sw.js` when shell assets change in a way that must not be served stale; old
 caches are deleted on activate. To reset a browser manually, unregister the
 worker / clear site data for the origin in devtools.
+
+## Web Push notifications
+
+With push configured, the Overview (after sign-in and workspace
+selection — never on load, never before sign-in) shows a
+**Notifications on this device** card bound to the selected workspace:
+
+- **Enable notifications** asks the browser for permission (from that
+  button press) and subscribes this device. The subscription row is
+  bound to your account and the selected workspace; switching workspace
+  and enabling again rebinds the same device subscription. The lock
+  screen shows only a generic count (`<n> câu hỏi đang chờ`) — never a
+  workspace name, question text, or any other content. Tapping the
+  notification opens the app at the Overview with its
+  pending-questions section scrolled into view.
+- **Turn off notifications on this device** unsubscribes in the browser
+  and deletes the server row. Signing out does the same automatically
+  (before the session is cleared); if that cleanup fails, sign-out
+  still completes and the sender deletes the dead row on the next
+  404/410 from the push service.
+- If the browser cannot do Web Push, permission is denied, or push is
+  not configured (`VITE_VAPID_PUBLIC_KEY` unset — the card is then
+  hidden entirely), nothing changes in the app: pending questions
+  still appear in the Overview whenever you open it.
+
+Supported targets (per the platform matrix assessed before this
+feature): Android Chrome, and iOS/iPadOS 16.4+ **Home Screen** PWA
+(permission asked from a user gesture; push does not work in a Safari
+tab). Desktop browsers are best-effort. A service worker, HTTPS (or
+localhost), and a granted permission are prerequisites everywhere.
+
+How delivery works: inserting a `pending` question fires a database
+trigger (`supabase/migrations/0007_push_webhook.sql`) that POSTs only
+`{question_id, workspace_id}` plus a Vault-held `x-webhook-secret`
+header to the Supabase Edge Function `push-sender`
+(`supabase/functions/push-sender/`). The sender re-checks that each
+subscription's user is still an owner-member of the workspace (it runs
+with the service role, bypassing RLS), sends the count-only payload
+through the browser's push service under the server-side VAPID key,
+and deletes rows the push service reports gone (404/410). Subscription
+endpoints and key pairs are per-device secrets: owned-row RLS only
+(`push_subscriptions`, migration 0006), never logged, never rendered.
+One accepted residual: pg_net's `net.http_request_queue` briefly holds
+the outbound headers (including `x-webhook-secret`) at SQL level under
+its install-default PUBLIC grant (table owned by `supabase_admin`; the
+migration runner cannot revoke it — verified live). The `net` schema
+is not exposed through PostgREST, queue rows are deleted by the worker
+after sending, and this is a single-owner project; revisit if the
+schema is ever API-exposed or the project gains other users.
+
+Configuration and custody:
+
+- `VITE_VAPID_PUBLIC_KEY` — the **public** VAPID key, set like the other
+  `VITE_*` values (see Configuration). Current value (also in
+  `.keys/vapid-public.txt`, gitignored):
+  `BNe9QOwZkEFaO5_Hqlkifl1eLgIaOzzE87MNM8nQ5guKQGVonK1v-odRzSDQGnBxSzct6MRObawqV6nFQGESPew`
+- The matching **private** key exists only as the Edge Function secret
+  `VAPID_PRIVATE_KEY` and the gitignored backup `.keys/vapid-private.pem`.
+  Never put it (or `PUSH_WEBHOOK_SECRET`, or any service-role key) in
+  `web/` or any `VITE_*` variable.
+- Rotating the VAPID keypair invalidates every existing subscription:
+  after rotation every device must opt in again. Changing only the
+  VAPID subject (`VAPID_SUBJECT`, currently
+  `mailto:owner@example.invalid`) is safe and needs no resubscribe.
+
+Hosting on Vercel: import the GitHub repo once, set **Root Directory =
+`web/`** and the Vite framework preset, and add exactly three
+environment variables (all public): `VITE_SUPABASE_URL`,
+`VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_VAPID_PUBLIC_KEY`. Routing is
+hash-based, so no rewrite rules are needed; the production
+`*.vercel.app` origin is the PWA origin subscriptions bind to.
+Deploying the sender (one-time, needs a Supabase personal access token
+with management rights — the service-role key cannot deploy functions):
+
+```bash
+# Edge secrets: PUSH_WEBHOOK_SECRET (must match Vault push_webhook_secret),
+# VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY (base64url raw scalar), VAPID_SUBJECT
+# --no-verify-jwt (also set as verify_jwt = false in supabase/config.toml):
+# the pg_net trigger sends no Authorization header; the function
+# authenticates via x-webhook-secret instead (401 when unset/mismatched).
+supabase secrets set --env-file <secrets-file> --project-ref <ref>
+supabase functions deploy push-sender --no-verify-jwt --project-ref <ref>
+```
 
 ## Running it on a phone: secure-origin options
 

@@ -2,6 +2,7 @@ export interface PublicConfig {
   supabaseUrlConfigured: boolean;
   supabaseUrl: string | null;
   publishableKey: string | null;
+  vapidPublicKey: string | null;
   configured: boolean;
 }
 
@@ -12,12 +13,15 @@ export interface PublicConfig {
 export function readPublicConfig(): PublicConfig {
   const rawUrl = import.meta.env.VITE_SUPABASE_URL;
   const rawKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  const rawVapid = import.meta.env.VITE_VAPID_PUBLIC_KEY;
   const url = typeof rawUrl === "string" && rawUrl.trim().length > 0 ? rawUrl.trim() : null;
   const key = typeof rawKey === "string" && rawKey.trim().length > 0 ? rawKey.trim() : null;
   return {
     supabaseUrlConfigured: url !== null,
     supabaseUrl: url,
     publishableKey: key,
+    vapidPublicKey:
+      typeof rawVapid === "string" && rawVapid.trim().length > 0 ? rawVapid.trim() : null,
     configured: url !== null && key !== null,
   };
 }

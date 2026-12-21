@@ -9,7 +9,12 @@ import {
   type RealtimeClientLike,
   type RealtimeManager,
 } from "./realtime";
-import { ROUTES, routeFromHash } from "./router";
+import { ROUTES, isQuestionsHash, routeFromHash } from "./router";
+import {
+  createPushManager,
+  refreshPushOnWorkspaceSelection,
+  type PushDataClientLike,
+} from "./push";
 import { createSessionManager, type SessionSnapshot } from "./session";
 import { createBrowserClient } from "./supabase-client";
 import {
@@ -41,9 +46,16 @@ const authArea: HTMLElement = authAreaElement;
 
 const config = readPublicConfig();
 const client = createBrowserClient(config);
+const pushManager = createPushManager({
+  client: client as unknown as PushDataClientLike | null,
+  vapidPublicKey: config.vapidPublicKey,
+});
 const manager = createSessionManager(client, {
   isOnline: () =>
     typeof navigator === "undefined" ? true : navigator.onLine,
+  // Unsubscribe Web Push (browser + server row) before the auth session
+  // is cleared; failure never traps the user signed in.
+  beforeSignOut: () => pushManager.unsubscribeForSignOut(),
 });
 const workspaceStore = createWorkspaceStore({
   client: client as unknown as AgentsClientLike | null,
@@ -129,6 +141,8 @@ function renderAuthArea(snapshot: SessionSnapshot): void {
   authArea.append(label);
 }
 
+let lastQuestionsHashSeen: string | null = null;
+
 function render(): void {
   // A repaint (including the 5s tick) replaces the whole view; remember a
   // focused answer textarea so typing is not interrupted by the repaint.
@@ -206,10 +220,23 @@ function render(): void {
               inboxCompose: inboxStore.getSnapshot().compose,
               inboxState: inboxStore.getSnapshot().state,
               inboxError: inboxStore.getSnapshot().error,
+              push: pushManager.getSnapshot(),
             },
             {
               onSelectWorkspace: (workspaceId) => {
                 workspaceStore.select(workspaceId);
+              },
+              onEnablePush: () => {
+                const selected = workspaceStore.getSnapshot().selection;
+                if (selected !== null) {
+                  void pushManager.subscribeToPush({
+                    workspaceId: selected.id,
+                    userId: state.user.id,
+                  });
+                }
+              },
+              onDisablePush: () => {
+                void pushManager.unsubscribeFromPush();
               },
               onRetryAgents: () => {
                 workspaceStore.retryAgents();
@@ -247,6 +274,18 @@ function render(): void {
             },
           ),
     );
+  }
+
+  // A push-notification tap lands on /#questions: the Overview route
+  // with the pending-questions section scrolled into view, once per
+  // arrival (not on every repaint while the hash stays set).
+  if (isQuestionsHash(window.location.hash)) {
+    if (lastQuestionsHashSeen !== window.location.hash) {
+      lastQuestionsHashSeen = window.location.hash;
+      viewRoot.querySelector("#questions")?.scrollIntoView();
+    }
+  } else {
+    lastQuestionsHashSeen = null;
   }
 
   if (focusInbox) {
@@ -340,10 +379,15 @@ workspaceStore.subscribe((snapshot) => {
     workspaceId: snapshot.selection?.id ?? null,
   });
 });
+refreshPushOnWorkspaceSelection(
+  (listener) => workspaceStore.subscribe((snap) => listener(snap.selection)),
+  pushManager,
+);
 boardStore.subscribe(render);
 questionsStore.subscribe(render);
 inboxStore.subscribe(render);
 workspaceStore.subscribe(render);
+pushManager.subscribe(render);
 window.addEventListener("hashchange", render);
 // Ages/labels recompute locally every tick; heartbeats are NOT refetched.
 window.setInterval(() => {

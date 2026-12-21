@@ -30,6 +30,8 @@ import type {
   InboxRow,
 } from "./inbox";
 import { inboxSectionView } from "./inbox-view";
+import { overviewPushCard } from "./push-view";
+import type { PushSnapshot } from "./push";
 import {
   connectionStatusCopy,
   type RealtimeSnapshot,
@@ -61,6 +63,8 @@ function placeholderView(heading: string, paragraphs: readonly string[]): HTMLEl
 
 export interface OverviewHandlers {
   onSelectWorkspace(workspaceId: string): void;
+  onEnablePush?: () => void;
+  onDisablePush?: () => void;
   onRetryAgents(): void;
   onRefreshBoard(): void;
   onRefreshQuestions(): void;
@@ -93,6 +97,7 @@ export interface OverviewModel {
   inboxState: InboxLoadState;
   inboxError: string | null;
   realtime: RealtimeSnapshot;
+  push?: PushSnapshot | null;
 }
 
 function timeElement(className: string, iso: string | null): HTMLSpanElement {
@@ -438,6 +443,7 @@ function questionRowView(
 
 function questionsSectionView(model: OverviewModel, handlers: OverviewHandlers): HTMLElement {
   const section = element("div", "questions-section");
+  section.id = "questions";
   section.append(element("h2", "view-subheading", "Pending questions"));
 
   if (model.questionsState === "loading") {
@@ -550,6 +556,10 @@ export function overviewView(model: OverviewModel, handlers: OverviewHandlers): 
   const idCode = element("code", "workspace-id", selection.id);
   idLine.append(idCode);
   view.append(idLine);
+  const pushCard = overviewPushCard(model.push, selection, model.workspaces, handlers);
+  if (pushCard !== null) {
+    view.append(pushCard);
+  }
   view.append(connectionStatusView(model, handlers));
 
   view.append(element("h2", "view-subheading", "Agents"));

@@ -1,3 +1,10 @@
+// Shell service worker plus Web Push notification display.
+//
+// Push handling has no network dependency: the payload arrives with the
+// push event and is shown as-is (generic count text; never question
+// content). A tap focuses an existing app window or opens one, always
+// same-origin.
+//
 // Shell-only service worker.
 //
 // Cache scope is deliberately narrow: the app HTML shell, the web app
@@ -10,7 +17,7 @@
 // stale; old caches are deleted on activate. Hashed /assets/ filenames change
 // on every rebuild, and navigations are network-first, so updates are picked
 // up without waiting for cache expiry.
-const SHELL_CACHE = "together-code-shell-v1";
+const SHELL_CACHE = "together-code-shell-v2";
 const SHELL_INDEX = "/index.html";
 
 const PRECACHE_URLS = [
@@ -56,6 +63,63 @@ function isShellAsset(url) {
     url.pathname === "/favicon.svg"
   );
 }
+
+function safeNotificationTarget(url) {
+  if (typeof url !== "string" || url.length === 0 || url.includes("\\")) {
+    return "/#questions";
+  }
+  try {
+    const parsed = new URL(url, self.location.origin);
+    if (parsed.origin !== self.location.origin) {
+      return "/#questions";
+    }
+    return parsed.pathname + parsed.search + parsed.hash;
+  } catch {
+    return "/#questions";
+  }
+}
+
+self.addEventListener("push", (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    try {
+      payload = JSON.parse(event.data ? event.data.text() : "{}");
+    } catch {
+      payload = {};
+    }
+  }
+  const title = typeof payload.title === "string" && payload.title.length > 0 ? payload.title : "Together-code";
+  const body = typeof payload.body === "string" && payload.body.length > 0 ? payload.body : "A question is waiting.";
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
+      data: { url: safeNotificationTarget(payload.url) },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = safeNotificationTarget(event.notification.data?.url);
+  const targetUrl = new URL(target, self.location.origin).href;
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((clients) => {
+        for (const client of clients) {
+          if (new URL(client.url).origin === self.location.origin) {
+            return client.focus().then((focused) => focused.navigate(targetUrl)).catch(() => undefined);
+          }
+        }
+        return self.clients.openWindow(targetUrl);
+      })
+      .catch(() => self.clients.openWindow(targetUrl)),
+  );
+});
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;

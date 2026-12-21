@@ -160,9 +160,18 @@ export function createSessionManager(
      * demote a signed-in session to unauthorized. Defaults to always-online.
      */
     isOnline?: () => boolean;
+    /**
+     * Awaited at the start of signOut(), before identity is cleared and
+     * before the auth sign-out call — e.g. Web Push unsubscribe + server
+     * row deletion, which must happen while the session is still valid.
+     * A hook failure or hang must never trap the user signed in: errors
+     * are swallowed here and sign-out proceeds.
+     */
+    beforeSignOut?: () => Promise<void> | void;
   },
 ): SessionManager {
   const isOnline = options?.isOnline ?? ((): boolean => true);
+  const beforeSignOut = options?.beforeSignOut;
   let state: SessionState = { kind: "initializing" };
   let epoch = 0;
   let disposed = false;
@@ -358,6 +367,14 @@ export function createSessionManager(
     },
 
     async signOut() {
+      if (beforeSignOut !== undefined) {
+        try {
+          await beforeSignOut();
+        } catch {
+          // Proceed to sign out regardless: a failed pre-sign-out hook
+          // (e.g. push unsubscribe) must never trap the user signed in.
+        }
+      }
       // Clear local identity synchronously first: the epoch bump drops any
       // in-flight work for the previous identity immediately, before the
       // network call settles.
