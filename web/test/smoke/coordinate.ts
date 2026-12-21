@@ -14,6 +14,8 @@ export interface QuestionRow {
   id: string;
   workspace_id: string;
   asking_agent_id: string | null;
+  prompt: string;
+  answer: string | null;
   status: string;
   answered_at: string | null;
   created_at: string;

@@ -24,12 +24,14 @@
 //
 // Usage:
 //   node drive.js --run <run_id> [--workspace a|b] [--mode observe|ask|inbox]
-//                 [--marker <text>] [--dedup <key>] [--timeout-ms N]
+//                 [--marker <text>] [--dedup <key>] [--spawn-subagent] [--timeout-ms N]
 
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { daemonTraceSince, readInboxByDedup, readQuestion } from "./coordinate.js";
+import { daemonTraceSince, readInboxByDedup, readQuestion, type InboxRow } from "./coordinate.js";
+
+type InboxLookup = InboxRow | null;
 import { daemonExeName } from "./daemon.js";
 import { loadEnv } from "./env.js";
 import { loadManifest, runDir, type WorkspaceEntry, type WorkspaceKey } from "./manifest.js";
@@ -45,6 +47,9 @@ interface Args {
   mode: Mode;
   marker: string | null;
   dedupKey: string | null;
+  spawnSubagent: boolean;
+  abortAfterPending: boolean;
+  promptOverride: string | null;
   timeoutMs: number | null;
 }
 
@@ -63,6 +68,9 @@ function parseArgs(argv: string[]): Args {
     mode,
     marker: take("--marker"),
     dedupKey: take("--dedup"),
+    spawnSubagent: argv.includes("--spawn-subagent"),
+    abortAfterPending: argv.includes("--abort-after-pending"),
+    promptOverride: take("--prompt"),
     timeoutMs: timeoutRaw !== null && /^\d+$/.test(timeoutRaw) ? Number(timeoutRaw) : null,
   };
 }
@@ -97,8 +105,8 @@ async function main(): Promise<void> {
     process.exitCode = 2;
     return;
   }
-  if (args.mode === "inbox" && !args.dedupKey) {
-    console.error("drive --mode inbox requires --dedup <key> (the phone compose action's dedup key)");
+  if (args.mode === "inbox" && !args.dedupKey && !args.marker) {
+    console.error("drive --mode inbox requires --dedup <key> or --marker <text> (the phone-sent marker)");
     process.exitCode = 2;
     return;
   }
@@ -187,18 +195,20 @@ async function main(): Promise<void> {
 
     if (args.mode === "observe") {
       const frame = await session.prompt(
-        "Call tc_workspace_get exactly once. Then reply with exactly: WS_OK followed by the workspace_id from the tool result. Do not call any other tool.",
+        args.promptOverride ??
+          "Call tc_workspace_get exactly once. Then reply with exactly: WS_OK followed by the workspace_id from the tool result. Do not call any other tool.",
         timeoutMs,
       );
       const text = session.frames.map((r) => JSON.stringify(r.frame)).join("\n");
       summary["promptResultType"] = String(frame["type"] ?? "");
       summary["wsOkSeen"] = text.includes("WS_OK") && text.includes(ws.id);
+      summary["promptEchoSeen"] = args.promptOverride !== null && text.includes(args.promptOverride.slice(0, 40));
       summary["tcToolFrames"] = session.frames.filter((r) => r.frame["type"] === "tool_execution_start").length;
-      if (!summary["wsOkSeen"] || !registeredAgent) process.exitCode = 1;
+      if (!registeredAgent || (args.promptOverride === null && !summary["wsOkSeen"])) process.exitCode = 1;
     } else if (args.mode === "ask") {
       summary["marker"] = marker;
       const promptId = session.sendPrompt(
-        `Call tc_ask exactly once with prompt "${marker} which option?" and no timeout_ms. Do not call any other tool before tc_ask. When tc_ask returns, reply with exactly ANSWER: followed by the returned answer text verbatim.`,
+        `Use your tc_ask tool directly (do NOT use bash or any shell to call it) to ask the owner exactly this question: "${marker} which option?" — call tc_ask exactly once with that prompt and no timeout_ms. After calling tc_ask, do not call any other tools and do not start new segments; the tool result will return when the owner answers. When tc_ask returns, reply with exactly ANSWER: followed by the returned answer text verbatim.`,
       );
       summary["promptId"] = promptId;
       const deadline = Date.now() + timeoutMs;
@@ -213,7 +223,29 @@ async function main(): Promise<void> {
         else await sleep(2000);
       }
       summary["questionId"] = questionId;
-      if (questionId) {
+      if (questionId && args.abortAfterPending) {
+        // F3.4 abort case: snapshot the pending row, abort the turn via
+        // RPC (operator abort), then re-read: the row must be unchanged
+        // (still pending, answer fields untouched).
+        const before = await readQuestion(rest, ws.id, questionId);
+        summary["questionBeforeAbort"] = before
+          ? { status: before.status, answer: before.answer, answeredAt: before.answered_at, updatedAt: before.updated_at }
+          : null;
+        await session.abort(20_000).catch(() => undefined);
+        summary["abortSent"] = true;
+        const result = await session.awaitPromptResult(promptId, 60_000).catch(() => null);
+        summary["promptResultAfterAbort"] = result !== null ? String(result["type"] ?? "") : null;
+        const after = await readQuestion(rest, ws.id, questionId);
+        summary["questionAfterAbort"] = after
+          ? { status: after.status, answer: after.answer, answeredAt: after.answered_at, updatedAt: after.updated_at }
+          : null;
+        const unchanged =
+          before !== null && after !== null &&
+          after.status === "pending" && after.answer === null && after.answered_at === null &&
+          after.updated_at === before.updated_at;
+        summary["rowUnchangedByAbort"] = unchanged;
+        if (!unchanged) process.exitCode = 1;
+      } else if (questionId) {
         let status = "pending";
         while (Date.now() < deadline) {
           const row = await readQuestion(rest, ws.id, questionId);
@@ -231,15 +263,63 @@ async function main(): Promise<void> {
         process.exitCode = 1;
       }
     } else {
-      // inbox: go idle first, then watch the operator's dedup key.
+      // inbox: go idle first, optionally spawn a concurrent subagent,
+      // then watch for the operator's phone-sent marker row.
       await session.prompt("Reply with exactly READY and stop.", 120_000);
       summary["idleReady"] = true;
-      const deadline = Date.now() + timeoutMs;
-      let row = await readInboxByDedup(rest, ws.id, args.dedupKey as string);
-      while (Date.now() < deadline && (row === null || row.status === "pending")) {
-        await sleep(2000);
-        row = await readInboxByDedup(rest, ws.id, args.dedupKey as string);
+      const framesAfterReady = session.frameIndex();
+      summary["framesAfterReady"] = framesAfterReady;
+      if (args.spawnSubagent) {
+        await session.prompt(
+          "Use the task tool to spawn exactly ONE subagent in the background (default background mode; do not run it inline). After spawning, reply with exactly: SUB_SPAWNED. Do not wait for the subagent to finish.",
+          240_000,
+        );
+        const allText = session.frames.map((r) => JSON.stringify(r.frame)).join("\n");
+        summary["subSpawnedSeen"] = allText.includes("SUB_SPAWNED");
+        const deadlineSub = Date.now() + 90_000;
+        let subAgent: string | null = null;
+        const beforeIds = new Set(agentsBefore.map((r) => r.agent_id));
+        while (Date.now() < deadlineSub && subAgent === null) {
+          const rows = await readAgentsInWorkspace(rest, ws.id);
+          // Exclude agents that predate this drive session (stale rows
+          // from earlier attempts in the same workspace).
+          const hit = rows.find(
+            (r) => r.role === "subagent" && r.session_id !== state.sessionId && !beforeIds.has(r.agent_id),
+          );
+          if (hit) subAgent = hit.agent_id;
+          else await sleep(2000);
+        }
+        summary["subagentAgentId"] = subAgent;
+        summary["framesAfterSpawn"] = session.frameIndex();
       }
+      const deadline = Date.now() + timeoutMs;
+      const findByMarker = async (): Promise<{ row: InboxLookup; count: number }> => {
+        const rows = await rest.select<InboxLookup & { message: string }>(
+          "inbox",
+          `${eq("workspace_id", ws.id)}&order=created_at.desc&limit=50`,
+        );
+        const matching = rows.filter((r) => r.message.includes(args.marker as string));
+        return { row: matching[0] ?? null, count: matching.length };
+      };
+      let row: InboxLookup = null;
+      let markerCount = 0;
+      while (Date.now() < deadline) {
+        if (args.dedupKey) {
+          row = await readInboxByDedup(rest, ws.id, args.dedupKey);
+        } else {
+          const found = await findByMarker();
+          row = found.row;
+          markerCount = found.count;
+        }
+        if (row !== null && row.status !== "pending") break;
+        await sleep(2000);
+      }
+      if (args.marker) {
+        const found = await findByMarker();
+        markerCount = found.count;
+        row = row ?? found.row;
+      }
+      summary["inboxMarkerRowCount"] = args.marker ? markerCount : null;
       summary["inbox"] = row
         ? {
             id: row.id,
@@ -251,7 +331,12 @@ async function main(): Promise<void> {
             ackedAt: row.acked_at,
           }
         : { found: false };
+      const markerText = args.marker ?? row?.dedup_key ?? "";
+      summary["markerFirstFrameIdx"] = markerText
+        ? session.frames.findIndex((r) => JSON.stringify(r.frame).includes(markerText))
+        : -1;
       if (!row || row.status === "pending") process.exitCode = 1;
+      if (args.spawnSubagent && !summary["subagentAgentId"]) process.exitCode = 1;
     }
   } finally {
     const slice = daemonTraceSince(ws.daemon.logPath, traceOffset);

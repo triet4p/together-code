@@ -46,6 +46,7 @@ credential store), writes the redacted RPC trace to
 `.tmp/smoke/<run_id>/rpc-drive-<workspace>.jsonl`, and prints a redacted
 JSON summary correlating RPC frames with the daemon log slice captured
 over the same window (registration, question/inbox markers, wake/ack).
+`--prompt <text>` overrides the observe-mode initial prompt (custom agent instructions).
 Modes: `observe` (initial-prompt + `tc_workspace_get` plumbing),
 `ask` (sends the `tc_ask` instruction, polls DB for the pending
 question, stays open while the phone answer lands, then observes the
