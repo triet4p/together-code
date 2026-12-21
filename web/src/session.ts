@@ -24,10 +24,36 @@ export interface SessionUserRef {
 
 export type UnauthorizedReason = "no-membership" | "probe-error";
 
+/**
+ * Outcome of a self-registration attempt, mirroring what Supabase Auth
+ * actually returns: a session (instant confirmation on), no session and
+ * no error (the account was created but an email confirmation link must
+ * be followed first — this also covers Supabase's obfuscated success for
+ * an already-registered email when confirmation is required), or an
+ * error copied from the server response.
+ */
+export type SignUpResult =
+  | { status: "signed-in" }
+  | { status: "confirmation-pending"; notice: string }
+  | { status: "error"; error: string };
+
+const SIGN_UP_CONFIRMATION_NOTICE =
+  "Account created. Check your email for a confirmation link, then sign in.";
+
+function signUpErrorMessage(message: string): string {
+  // The one server refusal worth restating in product copy: sign-up has
+  // been turned off on the project after this build was deployed. Every
+  // other message passes through exactly as Supabase returned it.
+  if (/signups? not allowed|registration[^.]*disabled|signup[^.]*disabled/i.test(message)) {
+    return "Registration is currently disabled. Sign in with an existing account, or ask an administrator.";
+  }
+  return message;
+}
+
 export type SessionState =
   | { kind: "initializing" }
   | { kind: "config-missing" }
-  | { kind: "signed-out"; error: string | null }
+  | { kind: "signed-out"; error: string | null; notice: string | null }
   | {
       kind: "signed-in";
       user: SessionUserRef;
@@ -63,6 +89,16 @@ interface AuthErrorLike {
 export interface AuthClientLike {
   getSession(): Promise<{ data: { session: SessionLike | null }; error: AuthErrorLike | null }>;
   signInWithPassword(args: {
+    email: string;
+    password: string;
+  }): Promise<{
+    data: {
+      session: SessionLike | null;
+      user: { id: string; email?: string | null } | null;
+    };
+    error: AuthErrorLike | null;
+  }>;
+  signUp(args: {
     email: string;
     password: string;
   }): Promise<{
@@ -110,6 +146,7 @@ export interface SessionManager {
   getSnapshot(): SessionSnapshot;
   init(): Promise<void>;
   signIn(email: string, password: string): Promise<{ error: string | null }>;
+  signUp(email: string, password: string): Promise<SignUpResult>;
   signOut(): Promise<void>;
   refreshSession(): Promise<{ error: string | null }>;
   retryProbe(): Promise<void>;
@@ -225,7 +262,7 @@ export function createSessionManager(
   // yet a late probe result must never resurrect the cleared identity.
   function clearIdentity(error: string | null): void {
     inflightProbe = null;
-    setState({ kind: "signed-out", error }, true);
+    setState({ kind: "signed-out", error, notice: null }, true);
   }
 
   async function runProbe(user: SessionUserRef, probeEpoch: number): Promise<void> {
@@ -364,6 +401,44 @@ export function createSessionManager(
       noteAccessToken(data.session.access_token ?? null);
       await handleSessionUser(data.session.user, "SIGNED_IN");
       return { error: null };
+    },
+
+    async signUp(email, password) {
+      if (client === null) {
+        return { status: "error", error: "Sign-up is not configured." };
+      }
+      const { data, error } = await client.auth.signUp({ email, password });
+      if (error !== null) {
+        const message = signUpErrorMessage(error.message);
+        if (!disposed) {
+          clearIdentity(message);
+        }
+        return { status: "error", error: message };
+      }
+      if (disposed) {
+        return { status: "error", error: "Sign-up failed. Please try again." };
+      }
+      if (data.session !== null && data.session.user !== null) {
+        // Instant confirmation: proceed exactly like password sign-in,
+        // including the membership probe that may land the fresh account
+        // in the no-workspace state.
+        noteAccessToken(data.session.access_token ?? null);
+        await handleSessionUser(data.session.user, "SIGNED_IN");
+        return { status: "signed-in" };
+      }
+      if (data.user !== null) {
+        // No session: the account exists but is not signed in. Never
+        // fabricate a signed-in state — the notice sends the user to
+        // their inbox, after which the ordinary sign-in path applies.
+        setState(
+          { kind: "signed-out", error: null, notice: SIGN_UP_CONFIRMATION_NOTICE },
+          true,
+        );
+        return { status: "confirmation-pending", notice: SIGN_UP_CONFIRMATION_NOTICE };
+      }
+      const message = "Sign-up failed. Please try again.";
+      clearIdentity(message);
+      return { status: "error", error: message };
     },
 
     async signOut() {

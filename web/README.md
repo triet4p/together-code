@@ -2,9 +2,10 @@
 
 TypeScript + Vite single-page app for the phone (one codebase for phone and
 desktop browser). It is installable, navigable, and responsive, with a web app
-manifest and a shell-plus-push service worker. Implemented features: owner sign-in
-(email + password via Supabase Auth, session state machine, server-side
-membership probe), workspace selection with agent health/freshness, a
+manifest and a shell-plus-push service worker. Implemented features: owner
+sign-in and self-registration (email + password via Supabase Auth, session
+state machine, server-side membership probe), workspace selection with
+agent health/freshness, a
 read-only plans/tasks progress board, answering pending `tc_ask` questions,
 sending inbox messages to the selected workspace's current main, live
 Realtime updates with stale/offline labelling, and Web Push opt-in (sender
@@ -62,13 +63,39 @@ Sign-in is **email + password** via Supabase Auth (`signInWithPassword` in
 `src/supabase-client.ts` / `src/session.ts`). The password flow uses **no
 email redirect and no OAuth**, so no redirect-URL allowlist needs to be
 configured for this app on any origin it is served from (localhost, a LAN
-HTTPS preview, or a hosted HTTPS build). There is deliberately **no sign-up
-UI and no self-enrollment**: accounts and workspace access are provisioned
-by an administrator outside the app.
+HTTPS preview, or a hosted HTTPS build).
 
-To provision an owner account:
+Self-registration is available in the app: the auth screen's
+**Create account** toggle submits email + password via Supabase Auth
+(`signUp`). What happens next depends on the project's live auth
+settings — observed 2026-12-21, `disable_signup=false` and
+`mailer_autoconfirm=false`, i.e. sign-up is enabled and a confirmation
+email is required:
 
-1. Create the Auth user — Supabase Dashboard → Authentication → Users →
+- automatic confirmation (`mailer_autoconfirm=true`, a session is
+  returned): the new account continues into the signed-in flow exactly
+  like password sign-in;
+- confirmation by email (no session; the live setting,
+  `mailer_autoconfirm=false`): the app shows "Account created.
+  Check your email for a confirmation link, then sign in." and stays
+  signed out until the link is followed and the user signs in;
+- errors (invalid email, weak password, sign-up disabled on the
+  project after deploy): the server's message is shown inline and the
+  form stays usable.
+
+The app reads `disable_signup` from the public
+`GET /auth/v1/settings` endpoint at startup (`fetchSignUpEnabled` in
+`src/supabase-client.ts`) and hides the registration toggle when it is
+true. Registration creates an **account only**: it grants no workspace
+access. There is no invite-code or self-join flow — membership is
+still granted by a project owner/admin (step 2 below), and a freshly
+registered account with no membership lands on the same "No workspace
+access" screen as any other account without access.
+
+An administrator can still provision an account directly:
+
+1. Create the Auth user in the app via **Create account**, or
+   alternatively Supabase Dashboard → Authentication → Users →
    "Add user" (set email + password, confirm), or the Auth Admin API:
    `POST /auth/v1/admin/users` with the service-role key (server-side only,
    never in this app or in `.env.local`).
@@ -85,7 +112,7 @@ To provision an owner account:
    user_id = '<uuid>' and workspace_id = '<id>';`. Effect is immediate.
 3. Fill `.env.local` with the public `VITE_SUPABASE_URL` and
    `VITE_SUPABASE_PUBLISHABLE_KEY`, rebuild/reload, and sign in with the
-   provisioned email + password.
+   provisioned (or self-registered, email-confirmed) email + password.
 
 Session behavior (`src/session.ts`): the client persists the session in
 browser storage (`localStorage`, supabase-js's default storage key) and

@@ -653,90 +653,6 @@ export function settingsView(
   return view;
 }
 
-export interface SignInHandlers {
-  onSubmit(email: string, password: string): Promise<string | null>;
-}
-
-export function signInView(error: string | null, handlers: SignInHandlers): HTMLElement {
-  const section = element("section", "view");
-  section.append(element("h1", "view-heading", "Sign in"));
-  section.append(
-    element(
-      "p",
-      "view-text",
-      "Sign in with the owner account provisioned for you. There is no self sign-up: an administrator creates the account and grants workspace access.",
-    ),
-  );
-
-  const form = element("form", "auth-form");
-  const emailInput = document.createElement("input");
-  emailInput.className = "auth-input";
-  emailInput.type = "email";
-  emailInput.name = "email";
-  emailInput.autocomplete = "email";
-  emailInput.required = true;
-  emailInput.placeholder = "Email";
-
-  const passwordInput = document.createElement("input");
-  passwordInput.className = "auth-input";
-  passwordInput.type = "password";
-  passwordInput.name = "password";
-  passwordInput.autocomplete = "current-password";
-  passwordInput.required = true;
-  passwordInput.placeholder = "Password";
-
-  const submit = element("button", "auth-button", "Sign in");
-  submit.type = "submit";
-
-  const errorBox = element("p", "auth-error");
-  errorBox.setAttribute("role", "alert");
-  if (error !== null) {
-    errorBox.textContent = error;
-  } else {
-    errorBox.hidden = true;
-  }
-
-  form.append(emailInput, passwordInput, errorBox, submit);
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const email = emailInput.value;
-    const password = passwordInput.value;
-    // Pending state: lock the form so a double submit cannot race itself.
-    // The password lives only in this input; it is never rendered into the
-    // page, logged, or echoed back in an error.
-    emailInput.disabled = true;
-    passwordInput.disabled = true;
-    submit.disabled = true;
-    submit.textContent = "Signing in…";
-    void handlers
-      .onSubmit(email, password)
-      .then((submitError) => {
-        if (submitError !== null) {
-          errorBox.hidden = false;
-          errorBox.textContent = submitError;
-          emailInput.disabled = false;
-          passwordInput.disabled = false;
-          submit.disabled = false;
-          submit.textContent = "Sign in";
-          passwordInput.value = "";
-          passwordInput.focus();
-        }
-      })
-      .catch(() => {
-        errorBox.hidden = false;
-        errorBox.textContent = "Sign-in failed. Check your connection and try again.";
-        emailInput.disabled = false;
-        passwordInput.disabled = false;
-        submit.disabled = false;
-        submit.textContent = "Sign in";
-        passwordInput.value = "";
-      });
-  });
-
-  section.append(form);
-  return section;
-}
-
 export function unauthorizedView(
   user: SessionUserRef,
   reason: "no-membership" | "probe-error",
@@ -747,7 +663,7 @@ export function unauthorizedView(
   section.append(element("h1", "view-heading", "No workspace access"));
   const intro =
     reason === "no-membership"
-      ? "This account is signed in, but it has not been granted access to any workspace."
+      ? "This account is signed in, but it has not been granted access to any workspace. Creating an account does not by itself grant workspace access."
       : "This account is signed in, but workspace access could not be verified.";
   section.append(element("p", "view-text", intro));
   section.append(

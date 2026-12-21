@@ -176,6 +176,10 @@ function fakeSessionClient(visible: readonly WorkspaceRef[]): SupabaseLike {
         email === user.email && password === "owner-pass"
           ? { data: { session, user }, error: null }
           : { data: { session: null, user: null }, error: { message: "Invalid login credentials" } },
+      signUp: async () => ({
+        data: { session: null, user: null },
+        error: { message: "Sign-up is not available in this fake." },
+      }),
       signOut: async () => ({ error: null }),
       refreshSession: async () => ({ data: { session }, error: null }),
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => undefined } } }),

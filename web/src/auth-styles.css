@@ -1,0 +1,33 @@
+/* Auth screen (sign-in / create-account toggle) rules, split from
+   styles.css to keep that file within its line budget. Imported after
+   styles.css by main.ts; custom properties come from there. */
+
+.auth-mode-toggle {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.auth-mode-button {
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.auth-mode-button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.auth-notice {
+  margin: 0;
+  line-height: 1.5;
+}

@@ -38,6 +38,9 @@ class FakeClient implements SupabaseLike {
   refreshFails = false;
   failGlobalSignOut = false;
   signOutScopes: string[] = [];
+  signUpErrorMessage: string | null = null;
+  signUpReturnsSession = false;
+  private usersByEmail = new Map<string, FakeUser>();
   probeImpl: () => Promise<ProbeOutcome> = async () => this.defaultProbe();
   private listeners: ((event: string, session: never) => void)[] = [];
   private workspacesByEmail = new Map<string, unknown[]>();
@@ -45,6 +48,7 @@ class FakeClient implements SupabaseLike {
   constructor(users: readonly FakeUser[]) {
     for (const user of users) {
       this.workspacesByEmail.set(user.email, []);
+      this.usersByEmail.set(user.email, user);
     }
   }
 
@@ -87,7 +91,7 @@ class FakeClient implements SupabaseLike {
       error: null,
     }),
     signInWithPassword: async ({ email, password }) => {
-      const match = [OWNER, OTHER, NO_ACCESS].find(
+      const match = [...this.usersByEmail.values()].find(
         (candidate) => candidate.email === email && candidate.password === password,
       );
       if (match === undefined) {
@@ -102,6 +106,34 @@ class FakeClient implements SupabaseLike {
         data: {
           session: this.sessionFor(match),
           user: { id: match.id, email: match.email },
+        },
+        error: null,
+      };
+    },
+    signUp: async ({ email, password }) => {
+      if (this.signUpErrorMessage !== null) {
+        return {
+          data: { session: null, user: null },
+          error: { message: this.signUpErrorMessage },
+        };
+      }
+      let user = this.usersByEmail.get(email);
+      if (user === undefined) {
+        user = { id: `registered-${email}`, email, password };
+        this.usersByEmail.set(email, user);
+      }
+      if (!this.signUpReturnsSession) {
+        return {
+          data: { session: null, user: { id: user.id, email: user.email } },
+          error: null,
+        };
+      }
+      this.current = user;
+      this.fire("SIGNED_IN");
+      return {
+        data: {
+          session: this.sessionFor(user),
+          user: { id: user.id, email: user.email },
         },
         error: null,
       };
@@ -151,7 +183,7 @@ describe("session state machine", () => {
     const { manager } = setup();
     await manager.init();
     const snap = manager.getSnapshot();
-    expect(snap.state).toEqual({ kind: "signed-out", error: null });
+    expect(snap.state).toEqual({ kind: "signed-out", error: null, notice: null });
     expect(snap.user).toBeNull();
     expect(snap.workspaces).toEqual([]);
   });
@@ -185,7 +217,7 @@ describe("session state machine", () => {
     const result = await manager.signIn(OWNER.email, "wrong-password");
     expect(result.error).toBe("Invalid login credentials");
     const snap = manager.getSnapshot();
-    expect(snap.state).toEqual({ kind: "signed-out", error: "Invalid login credentials" });
+    expect(snap.state).toEqual({ kind: "signed-out", error: "Invalid login credentials", notice: null });
     expect(snap.user).toBeNull();
   });
 
@@ -231,7 +263,7 @@ describe("session state machine", () => {
 
     await expect(guarded).resolves.toEqual({ status: "dropped" });
     const after = manager.getSnapshot();
-    expect(after.state).toEqual({ kind: "signed-out", error: null });
+    expect(after.state).toEqual({ kind: "signed-out", error: null, notice: null });
     expect(after.user).toBeNull();
     expect(after.workspaces).toEqual([]);
     expect(after.epoch).toBeGreaterThan(signedIn.epoch);
@@ -366,7 +398,7 @@ describe("session state machine", () => {
     const result = await manager.refreshSession();
     expect(result.error).toBe("Refresh token revoked");
     const snap = manager.getSnapshot();
-    expect(snap.state).toEqual({ kind: "signed-out", error: "Refresh token revoked" });
+    expect(snap.state).toEqual({ kind: "signed-out", error: "Refresh token revoked", notice: null });
     expect(snap.user).toBeNull();
     expect(snap.workspaces).toEqual([]);
     expect(snap.epoch).toBeGreaterThan(signedInEpoch);
@@ -465,6 +497,84 @@ describe("probe failure racing link loss", () => {
   });
 });
 
+describe("sign-up", () => {
+  it("with an instant session it proceeds into the signed-in flow like sign-in", async () => {
+    const { client, manager } = setup();
+    client.grant("new@example.test", [{ id: "ws-new", display_name: "New" }]);
+    client.signUpReturnsSession = true;
+    await manager.init();
+    const result = await manager.signUp("new@example.test", "new-password-value");
+    expect(result).toEqual({ status: "signed-in" });
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-in");
+    expect(snap.user?.email).toBe("new@example.test");
+    expect(snap.workspaces).toEqual([{ id: "ws-new", displayName: "New" }]);
+  });
+
+  it("with an instant session but no membership it lands in no-workspace access", async () => {
+    const { client, manager } = setup();
+    client.signUpReturnsSession = true;
+    await manager.init();
+    const result = await manager.signUp("stranger@example.test", "new-password-value");
+    expect(result).toEqual({ status: "signed-in" });
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("unauthorized");
+    if (snap.state.kind === "unauthorized") {
+      expect(snap.state.reason).toBe("no-membership");
+    }
+  });
+
+  it("without a session it stays signed-out with a confirmation notice, then can sign in", async () => {
+    const { client, manager } = setup();
+    client.grant("pending@example.test", [{ id: "ws-pending", display_name: "Pending" }]);
+    await manager.init();
+    const result = await manager.signUp("pending@example.test", "new-password-value");
+    expect(result.status).toBe("confirmation-pending");
+    if (result.status === "confirmation-pending") {
+      expect(result.notice).toContain("confirmation link");
+    }
+    const snap = manager.getSnapshot();
+    expect(snap.state).toEqual({
+      kind: "signed-out",
+      error: null,
+      notice: expect.stringContaining("confirmation link"),
+    });
+    expect(snap.user).toBeNull();
+
+    // Once the account is confirmed out-of-band, ordinary sign-in works.
+    const signedIn = await manager.signIn("pending@example.test", "new-password-value");
+    expect(signedIn.error).toBeNull();
+    expect(manager.getSnapshot().state.kind).toBe("signed-in");
+  });
+
+  it("a server error stays signed-out with the server message and no notice", async () => {
+    const { client, manager } = setup();
+    client.signUpErrorMessage = "Password should be at least 6 characters";
+    await manager.init();
+    const result = await manager.signUp("new@example.test", "short");
+    expect(result).toEqual({
+      status: "error",
+      error: "Password should be at least 6 characters",
+    });
+    expect(manager.getSnapshot().state).toEqual({
+      kind: "signed-out",
+      error: "Password should be at least 6 characters",
+      notice: null,
+    });
+  });
+
+  it("a registration-disabled refusal is restated honestly", async () => {
+    const { client, manager } = setup();
+    client.signUpErrorMessage = "Signups not allowed for this instance";
+    await manager.init();
+    const result = await manager.signUp("new@example.test", "new-password-value");
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.error).toContain("Registration is currently disabled");
+    }
+  });
+});
+
 describe("config-missing manager", () => {
   it("reports config-missing and refuses sign-in without a client", async () => {
     const manager = createSessionManager(null);
@@ -472,6 +582,10 @@ describe("config-missing manager", () => {
     expect(manager.getSnapshot().state).toEqual({ kind: "config-missing" });
     await expect(manager.signIn(OWNER.email, OWNER.password)).resolves.toEqual({
       error: "Sign-in is not configured.",
+    });
+    await expect(manager.signUp(OWNER.email, OWNER.password)).resolves.toEqual({
+      status: "error",
+      error: "Sign-up is not configured.",
     });
   });
 });

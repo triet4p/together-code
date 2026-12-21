@@ -16,13 +16,13 @@ import {
   type PushDataClientLike,
 } from "./push";
 import { createSessionManager, type SessionSnapshot } from "./session";
-import { createBrowserClient } from "./supabase-client";
+import { authView, type AuthMode } from "./auth-view";
+import { createBrowserClient, fetchSignUpEnabled } from "./supabase-client";
 import {
   configMissingView,
   initializingView,
   overviewView,
   settingsView,
-  signInView,
   unauthorizedView,
 } from "./views";
 import {
@@ -31,6 +31,7 @@ import {
   type AgentsClientLike,
 } from "./workspaces";
 import "./styles.css";
+import "./auth-styles.css";
 
 const viewRootElement = document.querySelector<HTMLElement>("#view");
 if (viewRootElement === null) {
@@ -141,6 +142,13 @@ function renderAuthArea(snapshot: SessionSnapshot): void {
   authArea.append(label);
 }
 
+// Auth-screen UI state owned here (not in the session state machine) so a
+// repaint triggered by a session emit keeps the mode the user picked.
+// signUpEnabled starts optimistic and is corrected by the live project
+// settings fetch below; the server remains the real gate either way.
+let authMode: AuthMode = "sign-in";
+let signUpEnabled = true;
+
 let lastQuestionsHashSeen: string | null = null;
 
 function render(): void {
@@ -176,13 +184,28 @@ function render(): void {
   } else if (state.kind === "initializing") {
     viewRoot.replaceChildren(initializingView());
   } else if (state.kind === "signed-out") {
+    if (state.notice !== null) {
+      authMode = "sign-in";
+    }
     viewRoot.replaceChildren(
-      signInView(state.error, {
-        onSubmit: async (email, password) => {
-          const result = await manager.signIn(email, password);
-          return result.error;
+      authView(
+        state.error,
+        {
+          onSignIn: async (email, password) => {
+            const result = await manager.signIn(email, password);
+            return result.error;
+          },
+          onSignUp: async (email, password) => manager.signUp(email, password),
         },
-      }),
+        {
+          mode: authMode,
+          notice: state.notice,
+          signUpEnabled,
+          onModeChange: (next) => {
+            authMode = next;
+          },
+        },
+      ),
     );
   } else if (state.kind === "unauthorized") {
     viewRoot.replaceChildren(
@@ -395,6 +418,13 @@ window.setInterval(() => {
     render();
   }
 }, AGENT_TICK_MS);
+void fetchSignUpEnabled(config).then((enabled) => {
+  signUpEnabled = enabled;
+  if (!enabled) {
+    authMode = "sign-in";
+  }
+  render();
+});
 render();
 void manager.init();
 
