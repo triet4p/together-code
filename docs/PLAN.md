@@ -46,7 +46,7 @@ Ordered by dependency and risk. Each milestone is a usable slice of the complete
   - *Exit outcome:* From a live OMP session the extension ensures/registers the daemon, executes task progress via `tc_*`, blocks zero-token in `tc_ask` until answered, delivers external messages only to the main session through the single attribution path (waking an idle main session), preserves work/task/session IDs across compaction, and leaves questions on the DB after abort; verified by tests.
   - *Unlocks:* M3 end-to-end remote loop (phone ↔ Supabase ↔ daemon ↔ extension ↔ agent).
 
-- [ ] **M3 — Phone PWA**
+- [x] **M3 — Phone PWA** (exit met with limitations — see Sprint 4 outcomes; iOS UNMEASURED)
   - *Objective:* PWA dashboard across projects, task board, answer `tc_ask`, send inbox, workspace picker, offline/stale alerts (+ push).
   - *Exit outcome:* Owner on a phone can view progress across all projects, answer a pending `tc_ask`, send an inbox message to an active workspace session selected by name, and see offline/stale agent alerts; push notifications work; the complete UC1/UC2 flow is usable end to end.
   - *Unlocks:* The complete user-facing product.
@@ -79,10 +79,10 @@ Detailed sprint plan links are added here as each `docs/sprint-plans/sprint-<N>.
 
 ## Current Status
 
-- **Phase:** Sprint 3 closed (M2 exit met with limitations); M3 planned. No CI yet.
-- **Active sprint:** [Sprint 4](sprint-plans/sprint-4.md) (M3 — Phone PWA): T1–T11 done — T10 tier-1 push proven on Android (Honor ALT-L32 / Brave; iOS UNMEASURED) and T11 live phone matrix F1–F5+F3.4 PASS (reviews R1→R2) with teardown absence proven. Remaining: T12 re-close-out (M3 exit decision), then M4 planning.
-- **Next step:** T12 re-close-out — final evidence synthesis, M3 exit call with recorded limitations (iOS unmeasured; reviewer LOW limits), docs sync; then plan M4 (packaging/CI/install docs). Ack session-eligibility hardening remains open under AMEND-2 (workspace-boundary behavior accepted for now — see decisions).
-- **Completed sprints:** Sprint 3 (M2) — closed with limitations (TUI composer path covered by RPC evidence only, Unix/macOS runtime unmeasured, ack bearer-only accepted as workspace trust boundary pending owner hardening decision; see decisions 2026-12-20 M2-exit entry). Sprint 2 (M1) — closed with R1 limitations (live authenticated delivery/heartbeat/poll unproven without scoped token; see decisions 2026-12-20 M1-exit entry). Sprint 1 (M0) — closed. T1 `711cf719`, T2 `543d80da`, T3 `827e0a23` pushed. T4 proven (spawn/adopt/race/survival/long-poll). T5 proven (main/subagent discrimination + idle wake). T6 Realtime AMENDED (mechanic proven live; setup via session pooler). T7 scoped token AMENDED (grant-layer denial live; case-(d) proof waived by owner 2026-12-20). T8 PASS (review R1); checkpoint lands with the close-out commit.
+- **Phase:** Sprint 4 closed (M3 exit met with limitations); M4 next. No CI yet.
+- **Active sprint:** none — plan Sprint 5 (M4: packaging/CI/install docs) before dispatch.
+- **Next step:** write the M4 sprint plan (cross-platform packaging, CI wiring, final install/run docs, daemon credential lifecycle completion), then execute. Carried limitations from the M3 exit (iOS UNMEASURED etc.) and ack session-eligibility hardening under AMEND-2 remain explicit (see decisions 2026-12-21 M3-exit entry).
+- **Completed sprints:** Sprint 4 (M3) — closed with limitations (iOS UNMEASURED; beta exclusion row-level; null-target inbox attribution; retry-dedup DB-indistinguishable; owner-attested phone captures; RPC≠TUI; Unix/macOS unmeasured; ack eligibility open under AMEND-2 — see decisions 2026-12-21 M3-exit entry). Sprint 3 (M2) — closed with limitations (TUI composer path covered by RPC evidence only, Unix/macOS runtime unmeasured, ack bearer-only accepted as workspace trust boundary pending owner hardening decision; see decisions 2026-12-20 M2-exit entry). Sprint 2 (M1) — closed with R1 limitations (live authenticated delivery/heartbeat/poll unproven without scoped token; see decisions 2026-12-20 M1-exit entry). Sprint 1 (M0) — closed. T1 `711cf719`, T2 `543d80da`, T3 `827e0a23` pushed. T4 proven (spawn/adopt/race/survival/long-poll). T5 proven (main/subagent discrimination + idle wake). T6 Realtime AMENDED (mechanic proven live; setup via session pooler). T7 scoped token AMENDED (grant-layer denial live; case-(d) proof waived by owner 2026-12-20). T8 PASS (review R1); checkpoint lands with the close-out commit.
 
 ## Backlog / Future Work
 
