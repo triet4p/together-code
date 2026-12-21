@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  CREATE_WORKSPACE_GENERIC_ERROR,
+  INVITE_CODE_GENERIC_ERROR,
+  MINT_INVITE_GENERIC_ERROR,
   createSessionManager,
   type AuthClientLike,
   type SessionManager,
@@ -167,6 +170,20 @@ class FakeClient implements SupabaseLike {
     return {
       select: async (_columns: string) => this.probeImpl(),
     };
+  }
+
+  rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
+  rpcImpl: ((
+    fn: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ data: unknown; error: { message: string } | null }>) | null = null;
+
+  async rpc(fn: string, args: Record<string, unknown>) {
+    this.rpcCalls.push({ fn, args });
+    if (this.rpcImpl !== null) {
+      return this.rpcImpl(fn, args);
+    }
+    return { data: null, error: { message: "unexpected rpc" } };
   }
 }
 
@@ -575,6 +592,172 @@ describe("sign-up", () => {
   });
 });
 
+describe("self-service membership (join / create / mint)", () => {
+  const JOINED_ROW = { id: "ws-joined", display_name: "Joined" };
+
+  it("join success calls the RPC once, re-probes, and lands signed-in in the picker", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(NO_ACCESS.email, NO_ACCESS.password);
+    expect(manager.getSnapshot().state.kind).toBe("unauthorized");
+    client.rpcImpl = async () => {
+      client.grant(NO_ACCESS.email, [JOINED_ROW]);
+      return { data: "ws-joined", error: null };
+    };
+
+    const result = await manager.joinWorkspaceWithCode("  TC-AAAA-BBBB-CCCC-DDDD  ");
+
+    expect(client.rpcCalls).toEqual([
+      { fn: "join_workspace_with_code", args: { p_code: "TC-AAAA-BBBB-CCCC-DDDD" } },
+    ]);
+    expect(result).toEqual({ status: "joined", workspaceId: "ws-joined" });
+    const snap = manager.getSnapshot();
+    expect(snap.state.kind).toBe("signed-in");
+    expect(snap.workspaces).toEqual([{ id: "ws-joined", displayName: "Joined" }]);
+  });
+
+  it("join RPC failure returns only the generic error and stays unauthorized", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(NO_ACCESS.email, NO_ACCESS.password);
+    client.rpcImpl = async () => ({
+      data: null,
+      error: { message: "invalid invite code" },
+    });
+
+    const result = await manager.joinWorkspaceWithCode("TC-WRONG-WRONG-WRONG");
+
+    expect(result).toEqual({ status: "error", error: INVITE_CODE_GENERIC_ERROR });
+    expect(INVITE_CODE_GENERIC_ERROR).toBe("Mã mời không hợp lệ hoặc đã hết hạn");
+    if (result.status === "error") {
+      expect(result.error).not.toContain("invalid invite code");
+    }
+    expect(manager.getSnapshot().state).toMatchObject({
+      kind: "unauthorized",
+      reason: "no-membership",
+    });
+    expect(manager.getSnapshot().workspaces).toEqual([]);
+  });
+
+  it("join treats a malformed RPC success as the generic error", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(NO_ACCESS.email, NO_ACCESS.password);
+    client.rpcImpl = async () => ({ data: null, error: null });
+
+    const result = await manager.joinWorkspaceWithCode("TC-AAAA-BBBB-CCCC-DDDD");
+
+    expect(result).toEqual({ status: "error", error: INVITE_CODE_GENERIC_ERROR });
+    expect(manager.getSnapshot().state.kind).toBe("unauthorized");
+  });
+
+  it("join/create/mint refuse signed-out callers without any RPC", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    expect(manager.getSnapshot().state.kind).toBe("signed-out");
+
+    await expect(manager.joinWorkspaceWithCode("TC-AAAA-BBBB-CCCC-DDDD")).resolves.toEqual({
+      status: "error",
+      error: INVITE_CODE_GENERIC_ERROR,
+    });
+    await expect(manager.createWorkspace("Mine")).resolves.toEqual({
+      status: "error",
+      error: CREATE_WORKSPACE_GENERIC_ERROR,
+    });
+    await expect(manager.mintWorkspaceInvite("ws-a")).resolves.toEqual({
+      status: "error",
+      error: MINT_INVITE_GENERIC_ERROR,
+    });
+    expect(client.rpcCalls).toEqual([]);
+  });
+
+  it("join with a blank code refuses without any RPC", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(NO_ACCESS.email, NO_ACCESS.password);
+
+    const result = await manager.joinWorkspaceWithCode("   ");
+
+    expect(result).toEqual({ status: "error", error: INVITE_CODE_GENERIC_ERROR });
+    expect(client.rpcCalls).toEqual([]);
+  });
+
+  it("create success calls the RPC, re-probes, and lands signed-in as a member", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(NO_ACCESS.email, NO_ACCESS.password);
+    client.rpcImpl = async () => {
+      client.grant(NO_ACCESS.email, [{ id: "mine-abc123", display_name: "Mine" }]);
+      return { data: "mine-abc123", error: null };
+    };
+
+    const result = await manager.createWorkspace("  Mine  ");
+
+    expect(client.rpcCalls).toEqual([
+      { fn: "create_workspace", args: { p_name: "Mine" } },
+    ]);
+    expect(result).toEqual({ status: "created", workspaceId: "mine-abc123" });
+    expect(manager.getSnapshot().state.kind).toBe("signed-in");
+    expect(manager.getSnapshot().workspaces).toEqual([
+      { id: "mine-abc123", displayName: "Mine" },
+    ]);
+  });
+
+  it("create with a blank name refuses locally; an RPC failure is generic", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(NO_ACCESS.email, NO_ACCESS.password);
+
+    await expect(manager.createWorkspace("   ")).resolves.toEqual({
+      status: "error",
+      error: "Enter a workspace name.",
+    });
+    expect(client.rpcCalls).toEqual([]);
+
+    client.rpcImpl = async () => ({
+      data: null,
+      error: { message: "could not create workspace" },
+    });
+    await expect(manager.createWorkspace("Mine")).resolves.toEqual({
+      status: "error",
+      error: CREATE_WORKSPACE_GENERIC_ERROR,
+    });
+    expect(manager.getSnapshot().state.kind).toBe("unauthorized");
+  });
+
+  it("mint success returns the code once for the selected workspace", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    expect(manager.getSnapshot().state.kind).toBe("signed-in");
+    client.rpcImpl = async () => ({ data: "TC-MINT-ED00-1234-5678", error: null });
+
+    const result = await manager.mintWorkspaceInvite("ws-a");
+
+    expect(client.rpcCalls).toEqual([
+      { fn: "mint_workspace_invite", args: { p_workspace_id: "ws-a" } },
+    ]);
+    expect(result).toEqual({ status: "minted", code: "TC-MINT-ED00-1234-5678" });
+  });
+
+  it("mint RPC failure (non-member) returns only the generic error", async () => {
+    const { client, manager } = setup();
+    await manager.init();
+    await manager.signIn(OWNER.email, OWNER.password);
+    client.rpcImpl = async () => ({
+      data: null,
+      error: { message: "operation not permitted for this workspace" },
+    });
+
+    const result = await manager.mintWorkspaceInvite("ws-b");
+
+    expect(result).toEqual({ status: "error", error: MINT_INVITE_GENERIC_ERROR });
+    if (result.status === "error") {
+      expect(result.error).not.toContain("operation not permitted");
+    }
+  });
+});
+
 describe("config-missing manager", () => {
   it("reports config-missing and refuses sign-in without a client", async () => {
     const manager = createSessionManager(null);
@@ -586,6 +769,18 @@ describe("config-missing manager", () => {
     await expect(manager.signUp(OWNER.email, OWNER.password)).resolves.toEqual({
       status: "error",
       error: "Sign-up is not configured.",
+    });
+    await expect(manager.joinWorkspaceWithCode("TC-AAAA-BBBB-CCCC-DDDD")).resolves.toEqual({
+      status: "error",
+      error: INVITE_CODE_GENERIC_ERROR,
+    });
+    await expect(manager.createWorkspace("Mine")).resolves.toEqual({
+      status: "error",
+      error: CREATE_WORKSPACE_GENERIC_ERROR,
+    });
+    await expect(manager.mintWorkspaceInvite("ws-a")).resolves.toEqual({
+      status: "error",
+      error: MINT_INVITE_GENERIC_ERROR,
     });
   });
 });

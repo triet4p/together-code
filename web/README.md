@@ -87,12 +87,60 @@ The app reads `disable_signup` from the public
 `GET /auth/v1/settings` endpoint at startup (`fetchSignUpEnabled` in
 `src/supabase-client.ts`) and hides the registration toggle when it is
 true. Registration creates an **account only**: it grants no workspace
-access. There is no invite-code or self-join flow — membership is
-still granted by a project owner/admin (step 2 below), and a freshly
-registered account with no membership lands on the same "No workspace
-access" screen as any other account without access.
+access by itself, and arbitrary registrants gain nothing. Workspace
+access is then fully self-service in the app:
 
-An administrator can still provision an account directly:
+1. Register with **Create account**, follow the confirmation email when
+   one is required (the live setting above), and sign in.
+2. With no membership yet, the "No workspace access" screen offers both
+   paths:
+   - **Join workspace** — enter an invite code obtained from that
+     workspace's owner or a member. A code grants membership in that one
+     workspace only, works once, and expires after 7 days.
+   - **Create workspace** — name a new workspace; you become its first
+     member and can invite others. A created workspace is empty (no
+     agents) until a daemon runs in a folder bound to that workspace ID
+     and registers it.
+3. Members invite others from **Settings → Invite a member** (for the
+   workspace selected in the Overview picker). The code is shown once —
+   copy and share it securely at that moment; it cannot be retrieved
+   later.
+
+Invite codes have the form `TC-XXXX-XXXX-XXXX-XXXX`: 16 characters from
+a 32-symbol alphabet with no ambiguous glyphs (no `0/O/1/I`) — 80 bits
+of entropy. (An 8-character form cannot reach 64 bits from an
+unambiguous alphabet, hence the four groups.) Codes are generated
+server-side by the `mint_workspace_invite` RPC; only the SHA-256 hash of
+the code is ever stored (`public.workspace_invites`, RLS deny-all, no
+client grants), so the database never holds a usable code. Joining
+(`join_workspace_with_code`), creating (`create_workspace`), and minting
+all require a signed-in owner identity, and minting additionally
+requires current membership in the target workspace — all enforced
+server-side in `supabase/migrations/0008_workspace_invites.sql`
+(join-hash fix in `0009_join_code_hash_fix.sql`).
+
+Operator fallback (no app needed): generate a code with a CSPRNG, e.g.
+`python3 -c "import secrets; a='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+c=''.join(secrets.choice(a) for _ in range(16));
+print(f'TC-{c[0:4]}-{c[4:8]}-{c[8:12]}-{c[12:16]}')"`, then insert only
+its hash via trusted SQL (SQL editor / migration runner), with a 7-day
+expiry:
+
+```sql
+insert into public.workspace_invites (workspace_id, code_hash, created_by, expires_at)
+values (
+  '<workspace id>',
+  encode(extensions.digest(upper(btrim('<PLAINTEXT CODE>')), 'sha256'), 'hex'),
+  '<operator auth user uuid>',
+  now() + interval '7 days'
+);
+```
+
+The plaintext exists only in the operator's hands from that point;
+never store it in the database, logs, or tickets. Revoke an unused code
+with `delete from public.workspace_invites where id = '<invite uuid>';`.
+
+An administrator can still provision an account directly, as a fallback:
 
 1. Create the Auth user in the app via **Create account**, or
    alternatively Supabase Dashboard → Authentication → Users →
@@ -111,19 +159,30 @@ An administrator can still provision an account directly:
    Revoke with the matching `delete from public.workspace_owners where
    user_id = '<uuid>' and workspace_id = '<id>';`. Effect is immediate.
 3. Fill `.env.local` with the public `VITE_SUPABASE_URL` and
-   `VITE_SUPABASE_PUBLISHABLE_KEY`, rebuild/reload, and sign in with the
-   provisioned (or self-registered, email-confirmed) email + password.
+   `VITE_SUPABASE_PUBLISHABLE_KEY`, rebuild/reload, and sign in.
+
+Security notes: an invite code is a credential — treat it like a
+password (share it only with the intended person, only over a private
+channel, never in a ticket or log). Every join failure — unknown,
+already used, expired, or mistyped — returns the same generic error
+("Mã mời không hợp lệ hoặc đã hết hạn"), so responses never reveal
+whether a code exists. Registration alone still grants nothing: access
+begins only when the signed-in user creates a workspace or joins one
+with a valid code from a member.
 
 Session behavior (`src/session.ts`): the client persists the session in
 browser storage (`localStorage`, supabase-js's default storage key) and
 auto-refreshes tokens; the session is restored on reload. After sign-in the
 app probes `workspaces` through the owner-read RLS policy — zero rows means
-the account has no membership and the app shows a clear "No workspace
-access" state (retry + sign-out), never an anonymous fallback. Sign-out (or
-a refresh failure) clears the local identity immediately and bumps an epoch
-counter; async callers use `currentEpoch()` / `isCurrent(epoch)` /
-`runGuarded(epoch, work)` so in-flight responses from a previous identity
-are dropped instead of restored.
+the account has no membership and the app shows the "No workspace
+access" screen with the join-by-code and create-workspace forms (plus
+retry + sign-out), never an anonymous fallback. A successful join or
+creation re-runs the probe so the workspace picker shows the new
+workspace immediately. Sign-out (or a refresh failure) clears the local
+identity immediately and bumps an epoch counter; async callers use
+`currentEpoch()` / `isCurrent(epoch)` / `runGuarded(epoch, work)` so
+in-flight responses from a previous identity are dropped instead of
+restored.
 
 Routing is hash-based (`#/` Overview, `#/settings` Settings) so the shell
 works on any static host with no rewrite rules; the hash never reaches the
@@ -596,7 +655,8 @@ public/
 src/
   main.ts             entry: render, hash routing, worker registration, auth area
   router.ts           #/ and #/settings routes
-  views.ts            sign-in / unauthorized / config views; gated placeholders
+  views.ts            overview / settings (incl. invite mint) / config views; gated placeholders
+  access-view.ts      no-workspace-access view: join-by-code + create-workspace forms
   config.ts           public env values (VITE_SUPABASE_URL, publishable key)
   supabase-client.ts  the one browser client factory (public env only)
   session.ts          session state machine + epoch in-flight guard

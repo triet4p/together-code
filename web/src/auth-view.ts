@@ -28,11 +28,12 @@ function element<K extends keyof HTMLElementTagNameMap>(
 }
 
 const SIGN_IN_INTRO_ENABLED =
-  "Sign in with your account. New here? Create an account below — workspace access still requires membership granted by a project owner or admin.";
+  "Sign in with your account. New here? Create an account below — after signing in you can create your own workspace or join one with an invite code.";
 const SIGN_IN_INTRO_DISABLED =
   "Sign in with the account provisioned for you. Registration is currently disabled on this project; an administrator creates accounts and grants workspace access.";
 const SIGN_UP_INTRO =
-  "Create an account with email and password. If email confirmation is required, a confirmation link arrives by email. Creating an account does not by itself grant workspace access — a project owner or admin must grant membership in a workspace.";
+  "Create an account with email and password. If email confirmation is required, a confirmation link arrives by email. Creating an account does not by itself grant workspace access — after signing in, create a workspace or join one with an invite code from its owner or a member.";
+
 
 /**
  * The signed-out auth screen: password sign-in plus self-registration

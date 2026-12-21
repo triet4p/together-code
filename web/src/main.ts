@@ -216,13 +216,20 @@ function render(): void {
         onRetry: () => {
           void manager.retryProbe();
         },
+        onJoinWorkspace: (code) => manager.joinWorkspaceWithCode(code),
+        onCreateWorkspace: (name) => manager.createWorkspace(name),
       }),
     );
   } else {
     const route = routeFromHash(window.location.hash);
     viewRoot.replaceChildren(
       route === "settings"
-        ? settingsView(config, state.user, state.workspaces)
+        ? settingsView(config, state.user, state.workspaces, {
+            onMintInvite: async () =>
+              manager.mintWorkspaceInvite(
+                workspaceStore.getSnapshot().selection?.id ?? "",
+              ),
+          })
         : overviewView(
             {
               workspaces: state.workspaces,

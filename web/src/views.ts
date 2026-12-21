@@ -1,5 +1,9 @@
 import type { PublicConfig } from "./config";
-import type { SessionUserRef, WorkspaceRef } from "./session";
+import {
+  type MintInviteResult,
+  type SessionUserRef,
+  type WorkspaceRef,
+} from "./session";
 import {
   orderedStateCounts,
   type BoardLoadState,
@@ -626,6 +630,7 @@ export function settingsView(
   config: PublicConfig,
   user: SessionUserRef,
   workspaces: readonly WorkspaceRef[],
+  handlers?: { onMintInvite(): Promise<MintInviteResult> },
 ): HTMLElement {
   const view = placeholderView("Settings", [
     "Settings is still an inert placeholder. There are no preferences to save yet.",
@@ -650,51 +655,68 @@ export function settingsView(
       "Local public configuration comes from a `.env.local` file copied from `.env.example`.",
     ),
   );
+
+  if (handlers !== undefined) {
+    // Member invite minting: the code is shown exactly once, here, and
+    // never stored by the app. Only its hash exists server-side.
+    view.append(element("h2", "view-heading", "Invite a member"));
+    view.append(
+      element(
+        "p",
+        "view-text",
+        "Mint an invite code for the selected workspace and share it with the person joining. The code is shown once — share it securely; it expires in 7 days and can be used once.",
+      ),
+    );
+    const mintError = element("p", "auth-error");
+    mintError.setAttribute("role", "alert");
+    mintError.hidden = true;
+    const codeBox = element("p", "view-text");
+    codeBox.hidden = true;
+    const codeText = element("code", "");
+    const copyButton = element("button", "auth-button auth-button-secondary", "Copy code");
+    copyButton.type = "button";
+    copyButton.addEventListener("click", () => {
+      // Best-effort clipboard copy; where unavailable the code stays
+      // visible for manual copying until this view is replaced.
+      void navigator.clipboard?.writeText(codeText.textContent ?? "").catch(() => undefined);
+    });
+    codeBox.append(codeText, " ", copyButton);
+    const mintButton = element("button", "auth-button", "Invite member");
+    mintButton.type = "button";
+    mintButton.addEventListener("click", () => {
+      mintButton.disabled = true;
+      mintButton.textContent = "Creating invite…";
+      mintError.hidden = true;
+      codeBox.hidden = true;
+      codeText.textContent = "";
+      void (async () => {
+        let result: MintInviteResult;
+        try {
+          result = await handlers.onMintInvite();
+        } catch {
+          result = {
+            status: "error",
+            error: "Could not create an invite code. Please try again.",
+          };
+        }
+        mintButton.disabled = false;
+        if (result.status === "minted") {
+          codeText.textContent = result.code;
+          codeBox.hidden = false;
+          mintButton.textContent = "Create another invite code";
+        } else {
+          mintError.hidden = false;
+          mintError.textContent = result.error;
+          mintButton.textContent = "Invite member";
+        }
+      })();
+    });
+    view.append(mintError, codeBox, mintButton);
+  }
   return view;
 }
 
-export function unauthorizedView(
-  user: SessionUserRef,
-  reason: "no-membership" | "probe-error",
-  error: string | null,
-  handlers: { onSignOut(): void; onRetry(): void },
-): HTMLElement {
-  const section = element("section", "view");
-  section.append(element("h1", "view-heading", "No workspace access"));
-  const intro =
-    reason === "no-membership"
-      ? "This account is signed in, but it has not been granted access to any workspace. Creating an account does not by itself grant workspace access."
-      : "This account is signed in, but workspace access could not be verified.";
-  section.append(element("p", "view-text", intro));
-  section.append(
-    element("p", "view-text", `Signed in as ${user.email ?? user.id}.`),
-  );
-  if (reason === "probe-error" && error !== null) {
-    section.append(element("p", "view-text", error));
-  }
-  section.append(
-    element(
-      "p",
-      "view-text",
-      "Ask an administrator to grant this account membership in a workspace, then retry or sign in with a different account.",
-    ),
-  );
-
-  const retry = element("button", "auth-button", "Retry access check");
-  retry.type = "button";
-  retry.addEventListener("click", () => {
-    handlers.onRetry();
-  });
-  const signOut = element("button", "auth-button auth-button-secondary", "Sign out");
-  signOut.type = "button";
-  signOut.addEventListener("click", () => {
-    handlers.onSignOut();
-  });
-  const actions = element("div", "auth-actions");
-  actions.append(retry, signOut);
-  section.append(actions);
-  return section;
-}
+export { unauthorizedView } from "./access-view";
 
 export function configMissingView(): HTMLElement {
   return placeholderView("Not configured", [

@@ -40,6 +40,30 @@ export type SignUpResult =
 const SIGN_UP_CONFIRMATION_NOTICE =
   "Account created. Check your email for a confirmation link, then sign in.";
 
+/**
+ * Outcomes for the self-service membership paths. Every invite failure
+ * (unknown, used, expired, malformed, unreachable) collapses to the one
+ * generic message below: the response must never reveal which case
+ * occurred, so server error text is never passed through here.
+ */
+export type JoinWorkspaceResult =
+  | { status: "joined"; workspaceId: string }
+  | { status: "error"; error: string };
+
+export type CreateWorkspaceResult =
+  | { status: "created"; workspaceId: string }
+  | { status: "error"; error: string };
+
+export type MintInviteResult =
+  | { status: "minted"; code: string }
+  | { status: "error"; error: string };
+
+export const INVITE_CODE_GENERIC_ERROR = "Mã mời không hợp lệ hoặc đã hết hạn";
+export const CREATE_WORKSPACE_GENERIC_ERROR =
+  "Could not create the workspace. Please try again.";
+export const MINT_INVITE_GENERIC_ERROR =
+  "Could not create an invite code. Only a workspace member can invite others.";
+
 function signUpErrorMessage(message: string): string {
   // The one server refusal worth restating in product copy: sign-up has
   // been turned off on the project after this build was deployed. Every
@@ -133,6 +157,15 @@ export interface DataClientLike {
 export interface SupabaseLike {
   auth: AuthClientLike;
   from(table: string): WorkspaceQueryLike;
+  /**
+   * SECURITY DEFINER membership RPCs (join/create/mint). Optional so
+   * partial test doubles stay valid; the real browser client always
+   * provides it, and the manager refuses honestly when it is absent.
+   */
+  rpc?(
+    fn: string,
+    args: Record<string, unknown>,
+  ): Promise<{ data: unknown; error: AuthErrorLike | null }>;
 }
 
 export interface SessionManager {
@@ -147,6 +180,9 @@ export interface SessionManager {
   init(): Promise<void>;
   signIn(email: string, password: string): Promise<{ error: string | null }>;
   signUp(email: string, password: string): Promise<SignUpResult>;
+  joinWorkspaceWithCode(code: string): Promise<JoinWorkspaceResult>;
+  createWorkspace(name: string): Promise<CreateWorkspaceResult>;
+  mintWorkspaceInvite(workspaceId: string): Promise<MintInviteResult>;
   signOut(): Promise<void>;
   refreshSession(): Promise<{ error: string | null }>;
   retryProbe(): Promise<void>;
@@ -439,6 +475,116 @@ export function createSessionManager(
       const message = "Sign-up failed. Please try again.";
       clearIdentity(message);
       return { status: "error", error: message };
+    },
+
+    async joinWorkspaceWithCode(code) {
+      // The code is a credential: it is used for this one RPC only, never
+      // stored, logged, or echoed back. Every failure returns the same
+      // generic message so the result cannot be used as an oracle for
+      // whether a code exists, was used, or has expired.
+      const user = currentUser();
+      const trimmed = code.trim();
+      if (
+        client === null ||
+        client.rpc === undefined ||
+        user === null ||
+        trimmed === ""
+      ) {
+        return { status: "error", error: INVITE_CODE_GENERIC_ERROR };
+      }
+      const rpcEpoch = epoch;
+      let data: unknown;
+      try {
+        const result = await client.rpc("join_workspace_with_code", {
+          p_code: trimmed,
+        });
+        if (result.error !== null) {
+          return { status: "error", error: INVITE_CODE_GENERIC_ERROR };
+        }
+        data = result.data;
+      } catch {
+        return { status: "error", error: INVITE_CODE_GENERIC_ERROR };
+      }
+      if (typeof data !== "string" || data.trim() === "") {
+        return { status: "error", error: INVITE_CODE_GENERIC_ERROR };
+      }
+      if (disposed || rpcEpoch !== epoch) {
+        // The identity changed while the RPC was in flight; never claim
+        // a join into a session that is no longer current.
+        return { status: "error", error: INVITE_CODE_GENERIC_ERROR };
+      }
+      // Membership was granted server-side: re-probe so the picker shows
+      // the joined workspace. A probe failure here (e.g. the link just
+      // dropped) keeps the honest unauthorized/probe-error state and
+      // the retry path, without denying that the join succeeded.
+      await runProbe(user, rpcEpoch);
+      return { status: "joined", workspaceId: data };
+    },
+
+    async createWorkspace(name) {
+      const user = currentUser();
+      const trimmed = name.trim();
+      if (trimmed === "") {
+        return { status: "error", error: "Enter a workspace name." };
+      }
+      if (client === null || client.rpc === undefined || user === null) {
+        return { status: "error", error: CREATE_WORKSPACE_GENERIC_ERROR };
+      }
+      const rpcEpoch = epoch;
+      let data: unknown;
+      try {
+        const result = await client.rpc("create_workspace", {
+          p_name: trimmed,
+        });
+        if (result.error !== null) {
+          return { status: "error", error: CREATE_WORKSPACE_GENERIC_ERROR };
+        }
+        data = result.data;
+      } catch {
+        return { status: "error", error: CREATE_WORKSPACE_GENERIC_ERROR };
+      }
+      if (typeof data !== "string" || data.trim() === "") {
+        return { status: "error", error: CREATE_WORKSPACE_GENERIC_ERROR };
+      }
+      if (disposed || rpcEpoch !== epoch) {
+        return { status: "error", error: CREATE_WORKSPACE_GENERIC_ERROR };
+      }
+      await runProbe(user, rpcEpoch);
+      return { status: "created", workspaceId: data };
+    },
+
+    async mintWorkspaceInvite(workspaceId) {
+      const user = currentUser();
+      if (
+        client === null ||
+        client.rpc === undefined ||
+        user === null ||
+        workspaceId.trim() === ""
+      ) {
+        return { status: "error", error: MINT_INVITE_GENERIC_ERROR };
+      }
+      const rpcEpoch = epoch;
+      let data: unknown;
+      try {
+        const result = await client.rpc("mint_workspace_invite", {
+          p_workspace_id: workspaceId,
+        });
+        if (result.error !== null) {
+          return { status: "error", error: MINT_INVITE_GENERIC_ERROR };
+        }
+        data = result.data;
+      } catch {
+        return { status: "error", error: MINT_INVITE_GENERIC_ERROR };
+      }
+      // The minted code is returned to the caller (the view) exactly
+      // once; the manager keeps no copy of it.
+      if (typeof data !== "string" || data.trim() === "") {
+        return { status: "error", error: MINT_INVITE_GENERIC_ERROR };
+      }
+      if (disposed || rpcEpoch !== epoch) {
+        return { status: "error", error: MINT_INVITE_GENERIC_ERROR };
+      }
+      return { status: "minted", code: data };
     },
 
     async signOut() {
