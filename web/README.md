@@ -1,11 +1,18 @@
 # Together-code web (phone PWA shell)
 
-TypeScript + Vite single-page app shell for the future phone app. It is an
-installable, navigable, responsive placeholder with a web app manifest and a
-shell-only service worker, plus owner sign-in: email + password via Supabase
-Auth, a session state machine, and a server-side membership probe that gates
-the (still placeholder) Overview/Settings views. There is no Supabase data
-beyond the authorized-workspaces probe yet, and no simulated agents/tasks UI.
+TypeScript + Vite single-page app for the phone (one codebase for phone and
+desktop browser). It is installable, navigable, and responsive, with a web app
+manifest and a shell-plus-push service worker. Implemented features: owner sign-in
+(email + password via Supabase Auth, session state machine, server-side
+membership probe), workspace selection with agent health/freshness, a
+read-only plans/tasks progress board, answering pending `tc_ask` questions,
+sending inbox messages to the selected workspace's current main, live
+Realtime updates with stale/offline labelling, and Web Push opt-in (sender
+code in `supabase/functions/push-sender/`). Nothing is simulated: every view
+reads live Supabase rows through the owner's RLS membership, and phone writes
+go only through the guarded owner RPCs. What is **not** done yet is stated
+plainly under “Limitations and current status” below (hosted deploy and
+installed-phone proof remain an owner-tail step).
 
 ## Prerequisites
 
@@ -36,6 +43,13 @@ cp .env.example .env.local
 - `VITE_SUPABASE_PUBLISHABLE_KEY` — public publishable (anon-equivalent) key.
   Sign-in creates the client only when both values are present; with none
   set the app renders a "Not configured" state and never crashes.
+- `VITE_VAPID_PUBLIC_KEY` — public Web Push (VAPID) application server key.
+  Leave unset/empty to hide the push opt-in entirely (the feature then
+  reports “not configured”; in-app pending-question indicators are
+  unaffected). Only the public key ever reaches the browser — the matching
+  private key lives solely in the Edge Function secrets (see “Web Push
+  notifications” → Configuration and custody). Current value is also kept
+  in the gitignored `.keys/vapid-public.txt` for the hosting step.
 
 The app renders with no `.env.local` at all; with none set it shows the
 "Not configured" state. Never put a secret,
@@ -416,6 +430,16 @@ never be treated as install proof. The two supported options:
 
 ### Option A — hosted production build (install proof path)
 
+Hosted deployment is **pending the owner tail** (see “Limitations and
+current status”): the exact one-time steps are import the repo in Vercel
+with Root Directory `web/` and the Vite preset, add the three public env
+vars (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`,
+`VITE_VAPID_PUBLIC_KEY` — values per Configuration above), deploy, then run
+the `push-sender` deploy commands in “Web Push notifications” (needs an
+owner `sbp_` token). The production `*.vercel.app` URL is then the PWA
+origin. Until that deploy exists, Option A is instructions, not a live URL,
+and no install/push phone proof can be claimed from it.
+
 1. `npm run build` and deploy `dist/` to any static HTTPS host, served from
    the domain root (the manifest and worker are scoped to `/`). A hosting
    preview URL (e.g. a deploy preview on a static host) also qualifies: it is
@@ -502,13 +526,44 @@ npm run smoke:down -- --run <id>          # teardown + zero-residue proof
 Desktop-browser or component evidence for these flows is lower-tier
 fallback only and never substitutes for the installed-phone run.
 
+## Limitations and current status
+
+Stated plainly, so no reader mistakes implemented code for completed proof:
+
+- **Hosted sender deploy is pending the owner `sbp_` token step.**
+  `push-sender` is implemented and proven locally (desktop Chrome through
+  the real push service), but it is **not yet deployed** to Supabase, so
+  the pg_net trigger currently has no live endpoint and no phone can
+  receive a push. Deploying needs a Supabase personal access token with
+  management rights (the service-role key cannot deploy functions) and
+  the four Edge secrets — exact commands in “Web Push notifications”
+  above; revoke the token afterwards.
+- **Installed-phone tier-1 proof is pending an owner device session.**
+  The T10 lock-screen push observation and the T11 smoke matrix rows
+  F1–F5 (installed PWA over the hosted HTTPS URL, owner sign-in +
+  workspace membership provisioning, real `tc_ask`/inbox/agent flows)
+  have **not** been run on a phone. Desktop-Chrome and component evidence
+  behind them is lower-tier fallback only and never substitutes for the
+  installed-phone run. Once the Vercel URL exists, run:
+  `SMOKE_APP_URL=<vercel url> npm run smoke:up`, the F1–F5 phone steps in
+  [`test/smoke/README.md`](test/smoke/README.md), then
+  `npm run smoke:down` for teardown + absence proof.
+- **iOS is unmeasured.** The supported iOS target is iOS/iPadOS 16.4+
+  Home Screen PWA (push does not work in a Safari tab), but no iOS device
+  was available, so no iOS observation exists. Do not infer iOS behaviour
+  from Android/desktop evidence.
+- Sprint close-out mapping and the ordered owner handover checklist live
+  in `artifacts/sprint-4/evidence/T12.md` (M3.7 and M3.8 recorded
+  BLOCKED-owner-tail; the sprint is not closed until the steps above are
+  run and re-audited).
+
 ## Layout
 
 ```
 index.html            shell markup, manifest/icon links
 public/
   manifest.webmanifest
-  sw.js               shell-only service worker
+  sw.js               shell service worker + Web Push notification display
   favicon.svg
   icons/              self-drawn PNG icons (192 / 512 / maskable / apple-touch)
 src/
@@ -521,6 +576,8 @@ src/
   realtime.ts         per-workspace live subscription, invalidation refetch, connection status + submit gate
   workspaces.ts       workspace selection store + agent health/freshness rule
   board.ts            read-only progress board fetch/mapping/store
+  questions.ts        pending-question fetch + answer store (RPC-only submit, readback reconciliation)
+  push.ts / push-view.ts  Web Push opt-in state/card (subscribe, unsubscribe, sign-out cleanup)
   inbox.ts            inbox compose/send store: dedup-key sends, readback reconciliation, sent list
   inbox-view.ts       inbox compose form and sent-list views
   styles.css          responsive shell styles (light/dark)

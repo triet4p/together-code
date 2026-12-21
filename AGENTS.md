@@ -4,11 +4,11 @@
 
 Together-code is a control plane for agents with two supreme goals: **progress management** (structured, centralized task tracking) and **remote management** (phone control). The final target is the complete product — never an MVP or narrowed throwaway scope (`.agents/memory/decisions.md`).
 
-**Current state: M2 landed (daemon + OMP extension + agent skill); PWA not yet built.** Committed so far: governance/spec docs, aw-swe scope manifest + vendored rule catalog (`rules/`, Ruff pin), Go lint plugin (`.golangci.yml` + `.swe/plugins/go-lint/`), the Go daemon (`daemon/`, with tests), Supabase migrations + runner (`supabase/`), the TypeScript OMP extension (`omp-extension/`), the agent skill (`.agents/skills/together-code/`), and scoped-token mint tooling (`supabase/tools/mint-token/`). Mechanism spikes live as uncommitted verification artifacts under `artifacts/sprint-1/` (not product code). Everything below marked *planned* is target design from the spec, not implemented reality. Never describe planned components as existing.
+**Current state: M3 implemented (phone PWA + owner authZ + push sender code), sprint not yet closed — hosted deploy and installed-phone tier-1 proofs are pending the owner tail (see `artifacts/sprint-4/evidence/T12.md`); T10/T11 stay open.** Committed so far: governance/spec docs, aw-swe scope manifest + vendored rule catalog (`rules/`, Ruff pin), Go lint plugin (`.golangci.yml` + `.swe/plugins/go-lint/`), the Go daemon (`daemon/`, with tests), Supabase migrations + runner (`supabase/`, incl. owner-authZ 0004/0005 and push 0006/0007), the TypeScript OMP extension (`omp-extension/`), the agent skill (`.agents/skills/together-code/`), scoped-token mint tooling (`supabase/tools/mint-token/`), the installable TypeScript PWA (`web/`: sign-in, workspace/health, progress board, ask-answer, inbox send, Realtime freshness, push opt-in), the `push-sender` Edge Function (`supabase/functions/push-sender/`), and the live phone-smoke harness (`web/test/smoke/`). **Not done:** Vercel hosting of `web/`, hosted deploy of `push-sender` (needs an owner `sbp_` token), and every installed-phone tier-1 proof (T10 push observation, T11 F1–F5 matrix; iOS unmeasured). Mechanism spikes and per-task probe scripts live as uncommitted verification artifacts under `artifacts/` (not product code). Never describe the pending hosted/phone items as existing.
 
 ## Architecture & Data Flow
 
-Flow: Phone PWA (planned, M3) ↔ Supabase ↔ Go daemon (outside OMP, **implemented in M1**: Realtime + sparse PostgREST fallback) ↔ HTTP long-poll on `127.0.0.1` (**implemented in M1**) ↔ thin TypeScript OMP extension (**implemented in M2**) ↔ agent.
+Flow: Phone PWA (`web/`, **implemented in M3**: Supabase Auth owner session + RLS member reads/RPC writes + Realtime invalidation refetch) ↔ Supabase Postgres/Auth/Realtime ↔ Go daemon (outside OMP, **implemented in M1**: Realtime + sparse PostgREST fallback) ↔ HTTP long-poll on `127.0.0.1` (**implemented in M1**) ↔ thin TypeScript OMP extension (**implemented in M2**) ↔ agent. Push branch: pending-question insert → pg_net trigger (minimal ids + Vault webhook secret) → `push-sender` Edge Function (membership re-check under service role, count-only payload) → browser push service → installed PWA. The Edge Function is **implemented but not yet hosted-deployed**; the daemon path is unchanged by push.
 
 Key patterns (locked in `docs/problem-solution.md`):
 
@@ -22,11 +22,11 @@ Key patterns (locked in `docs/problem-solution.md`):
 
 - `docs/` — permanent spec; read `docs/problem-solution.md` first.
 - `.agents/memory/` — durable logs: `decisions.md` (append-only); `lessons-learned.md` per `skill://log-lesson` when created.
-- `daemon/` (Go, implemented), `supabase/` (SQL migrations + runner + `tools/mint-token`, implemented), `omp-extension/` (TypeScript, implemented); planned: `web/` (TypeScript PWA).
+- `daemon/` (Go, implemented), `supabase/` (SQL migrations + runner + `tools/mint-token` + `functions/push-sender`, implemented; sender deploy pending owner token), `omp-extension/` (TypeScript, implemented), `web/` (TypeScript PWA, implemented; Vercel hosting pending owner account) with the live smoke harness in `web/test/smoke/` (separate from fast tests).
 
 ## Development Commands
 
-Daemon build/test commands exist (run from `daemon/`): `go test ./...`, `go vet ./...`, `gofmt -l .`, golangci-lint with committed `.golangci.yml` (pinned 1.64.8 under `.tmp/tools/`). Proven gates: `aw-swe plugin test .swe/plugins/go-lint` (exit 0, deterministic ×2), `aw-swe doctor` (exit 0 with pinned Ruff + wrong-Ruff env), `aw-swe check --protected-inputs` on ranges whose base is at/after the catalog commit `edcfef43` (per-task ranges verdict 0; older bases exit 2 forever). `omp-extension/package.json` pins `npm test` (unit + integration), `npm run typecheck`, and `npm run smoke` (tier-1 live smoke from real OMP sessions; exit 2 without credentials — never a pass). No Makefile/CI yet. Target commands once scaffolding lands:
+Daemon build/test commands exist (run from `daemon/`): `go test ./...`, `go vet ./...`, `gofmt -l .`, golangci-lint with committed `.golangci.yml` (pinned 1.64.8 under `.tmp/tools/`). Proven gates: `aw-swe plugin test .swe/plugins/go-lint` (exit 0, deterministic ×2), `aw-swe doctor` (exit 0 with pinned Ruff + wrong-Ruff env), `aw-swe check --protected-inputs` on ranges whose base is at/after the catalog commit `edcfef43` (per-task ranges verdict 0; older bases exit 2 forever). `omp-extension/package.json` pins `npm test` (unit + integration), `npm run typecheck`, and `npm run smoke` (tier-1 live smoke from real OMP sessions; exit 2 without credentials — never a pass). `web/package.json` pins `npm test` (Vitest tier-3), `npm run typecheck`, `npm run build`, and the separate live-gate `smoke:up` / `smoke:check` / `smoke:drive` / `smoke:down` scripts (need a deployed `SMOKE_APP_URL` + phone; never part of `npm test`). Supabase: migrations via `supabase/apply_migrations.py`; the sender deploys with `supabase functions deploy push-sender --no-verify-jwt` (owner `sbp_` token required — see `web/README.md` / T12 handover). No Makefile/CI yet.
 
 ```bash
 go test ./... && go vet ./... && gofmt -l .
@@ -34,6 +34,8 @@ aw-swe plugin test <plugin-dir>                      # Go lint plugin, determini
 aw-swe check --changed <B> --head <H> --protected-inputs --json
 aw-swe scope check --task <id> --scope-ref <approved-oid> --head <H> --json
 aw-swe skills status                                 # installed skills drift check
+# web/ (from web/): npm test / npm run typecheck / npm run build (tier-3);
+# live phone gate (separate): npm run smoke:up | smoke:check | smoke:drive | smoke:down
 ```
 
 `aw-swe --help` is the authority for exact spellings — never guess flags.
@@ -44,7 +46,7 @@ aw-swe skills status                                 # installed skills drift ch
 - Floors for all code: files ≤800 lines (never ≥1500), phase/sprint IDs banned from file names, identifiers and strings, no absolute or machine-specific paths.
 - Async: push over poll outside localhost (Realtime primary, REST sparse with backoff); long-poll only on localhost.
 - State: daemon owns queue/dedup/ack/heartbeat state; extension stays a stateless shim. No DI framework is chosen yet — follow the brief's named conventions, do not improvise one.
-- TypeScript: extension tools must proxy through the daemon; agents never touch Supabase directly.
+- TypeScript: extension tools must proxy through the daemon; agents never touch Supabase directly. The web PWA is the only browser Supabase client and carries public config (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_VAPID_PUBLIC_KEY`) plus the owner's own Auth session — daemon credentials, service-role keys and VAPID private keys never ship to the phone; phone writes go through the guarded owner RPCs only (no raw task/question/inbox table writes).
 
 ## Important Files
 
@@ -52,6 +54,8 @@ aw-swe skills status                                 # installed skills drift ch
 - `.agents/memory/decisions.md` — append-only decision log (Decision / Alternatives / Reason / Consequences).
 - `AGENTS.md` (this file) — worker briefs name this path; read it before implementing.
 - `.golangci.yml` (committed lint config for the aw-swe Go plugin).
+- `web/README.md` — PWA setup, config, provisioning, hosting/limitations, focused checks and smoke instructions.
+- `artifacts/sprint-4/evidence/T12.md` — M3 close-out reconciliation (BLOCKED-owner-tail verdict + owner handover checklist).
 
 ## Runtime/Tooling Preferences
 
@@ -61,7 +65,7 @@ aw-swe skills status                                 # installed skills drift ch
 
 ## Testing & QA
 
-Product tests exist under `daemon/` (unit + integration packages, incl. cross-component flow). Ongoing rule: meaningful tests only (observable behavior, would fail on regression), mirroring production structure under the test directory, fast unit tests separated from integration/e2e. Go lint runs through the custom aw-swe plugin wrapping `golangci-lint` (pinned version, committed `.golangci.yml`, normalized output); `aw-swe plugin test` must pass twice deterministically. Exit 2 from any aw-swe surface means *incomplete (not measured)* — never a pass, never hide it by dropping inputs. Machine verdict ≠ reviewer PASS ≠ checkpoint.
+Product tests exist under `daemon/` (unit + integration packages, incl. cross-component flow) and `web/` (Vitest tier-3 store/view/session/realtime tests). Live gates stay separate: `omp-extension` `npm run smoke` and `web` `smoke:*` need real credentials/a deployed app and a phone — exit 2/unavailable there is *not measured*, never a pass, and desktop-browser evidence never substitutes for installed-phone proof. Ongoing rule: meaningful tests only (observable behavior, would fail on regression), mirroring production structure under the test directory, fast unit tests separated from integration/e2e. Go lint runs through the custom aw-swe plugin wrapping `golangci-lint` (pinned version, committed `.golangci.yml`, normalized output); `aw-swe plugin test` must pass twice deterministically. Exit 2 from any aw-swe surface means *incomplete (not measured)* — never a pass, never hide it by dropping inputs. Machine verdict ≠ reviewer PASS ≠ checkpoint.
 
 ## Skills & Docs to Read
 
