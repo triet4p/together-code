@@ -197,6 +197,7 @@ function fakeSessionClient(visible: readonly WorkspaceRef[]): SupabaseLike {
         data: { session: null, user: null },
         error: { message: "Sign-up is not available in this fake." },
       }),
+      resend: async () => ({ error: { message: "Resend is not available in this fake." } }),
       signOut: async () => ({ error: null }),
       refreshSession: async () => ({ data: { session }, error: null }),
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => undefined } } }),

@@ -181,6 +181,7 @@ describe("unauthorized view", () => {
     const view = authView(null, {
       onSignIn: vi.fn(async () => null),
       onSignUp: vi.fn(async () => ({ status: "signed-in" as const })),
+      onResendConfirmation: vi.fn(async () => ({ status: "sent" as const })),
     });
     expect(view.querySelector('input[name="invite-code"]')).toBeNull();
     expect(view.querySelector('input[name="workspace-name"]')).toBeNull();

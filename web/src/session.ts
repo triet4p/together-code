@@ -12,6 +12,8 @@
 // so a response produced for a previous identity can never be applied to
 // the current one.
 
+import { currentOrigin } from "./supabase-client";
+
 export interface WorkspaceRef {
   id: string;
   displayName: string | null;
@@ -36,6 +38,19 @@ export type SignUpResult =
   | { status: "signed-in" }
   | { status: "confirmation-pending"; notice: string }
   | { status: "error"; error: string };
+
+export type ResendConfirmationResult =
+  | { status: "sent" }
+  | { status: "error"; error: string };
+
+function resendErrorMessage(message: string): string {
+  // Rate-limit refusals surface as one generic wait message: the exact
+  // server throttle wording (window length, quota) is not user copy.
+  if (/rate limit|once every|security purposes|too many/i.test(message)) {
+    return "Please wait a moment before requesting another confirmation email.";
+  }
+  return message;
+}
 
 const SIGN_UP_CONFIRMATION_NOTICE =
   "Account created. Check your email for a confirmation link, then sign in.";
@@ -125,6 +140,7 @@ export interface AuthClientLike {
   signUp(args: {
     email: string;
     password: string;
+    options?: { emailRedirectTo?: string };
   }): Promise<{
     data: {
       session: SessionLike | null;
@@ -132,6 +148,11 @@ export interface AuthClientLike {
     };
     error: AuthErrorLike | null;
   }>;
+  resend(args: {
+    type: "signup";
+    email: string;
+    options?: { emailRedirectTo?: string };
+  }): Promise<{ error: AuthErrorLike | null }>;
   signOut(options?: {
     scope?: "global" | "local" | "others";
   }): Promise<{ error: AuthErrorLike | null }>;
@@ -180,6 +201,7 @@ export interface SessionManager {
   init(): Promise<void>;
   signIn(email: string, password: string): Promise<{ error: string | null }>;
   signUp(email: string, password: string): Promise<SignUpResult>;
+  resendConfirmation(email: string): Promise<ResendConfirmationResult>;
   joinWorkspaceWithCode(code: string): Promise<JoinWorkspaceResult>;
   createWorkspace(name: string): Promise<CreateWorkspaceResult>;
   mintWorkspaceInvite(workspaceId: string): Promise<MintInviteResult>;
@@ -241,10 +263,34 @@ export function createSessionManager(
      * are swallowed here and sign-out proceeds.
      */
     beforeSignOut?: () => Promise<void> | void;
+    /**
+     * Origin the email-confirmation link should return to, derived at
+     * call time and passed as `emailRedirectTo` on sign-up/resend.
+     * Defaults to the browser origin (`currentOrigin`); tests inject a
+     * fake. Returning undefined omits the option entirely.
+     */
+    emailRedirectOrigin?: () => string | undefined;
   },
 ): SessionManager {
   const isOnline = options?.isOnline ?? ((): boolean => true);
   const beforeSignOut = options?.beforeSignOut;
+  const getRedirectOrigin = options?.emailRedirectOrigin ?? currentOrigin;
+
+  function redirectOptions(): { emailRedirectTo: string } | undefined {
+    let origin: string | undefined;
+    try {
+      origin = getRedirectOrigin();
+    } catch {
+      origin = undefined;
+    }
+    if (origin === undefined) {
+      return undefined;
+    }
+    // Send origin + "/" so documented `/**` allowlist patterns match
+    // uniformly: GoTrue compiles the pattern after a literal "/", which
+    // cannot match a slash-less bare-origin redirect URL.
+    return { emailRedirectTo: origin.endsWith("/") ? origin : `${origin}/` };
+  }
   let state: SessionState = { kind: "initializing" };
   let epoch = 0;
   let disposed = false;
@@ -443,7 +489,11 @@ export function createSessionManager(
       if (client === null) {
         return { status: "error", error: "Sign-up is not configured." };
       }
-      const { data, error } = await client.auth.signUp({ email, password });
+      const { data, error } = await client.auth.signUp({
+        email,
+        password,
+        options: redirectOptions(),
+      });
       if (error !== null) {
         const message = signUpErrorMessage(error.message);
         if (!disposed) {
@@ -475,6 +525,24 @@ export function createSessionManager(
       const message = "Sign-up failed. Please try again.";
       clearIdentity(message);
       return { status: "error", error: message };
+    },
+
+    async resendConfirmation(email) {
+      if (client === null) {
+        return { status: "error", error: "Sign-up is not configured." };
+      }
+      const { error } = await client.auth.resend({
+        type: "signup",
+        email,
+        options: redirectOptions(),
+      });
+      if (error !== null) {
+        return { status: "error", error: resendErrorMessage(error.message) };
+      }
+      if (disposed) {
+        return { status: "error", error: "Confirmation email could not be sent. Please try again." };
+      }
+      return { status: "sent" };
     },
 
     async joinWorkspaceWithCode(code) {

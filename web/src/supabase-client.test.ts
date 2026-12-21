@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PublicConfig } from "./config";
-import { fetchSignUpEnabled, signUpEnabledFromSettings } from "./supabase-client";
+import { currentOrigin, fetchSignUpEnabled, signUpEnabledFromSettings } from "./supabase-client";
+
+describe("currentOrigin", () => {
+  it("returns the serving origin in a browser context", () => {
+    expect(currentOrigin()).toBe(window.location.origin);
+  });
+});
 
 const CONFIGURED: PublicConfig = {
   supabaseUrlConfigured: true,

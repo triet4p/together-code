@@ -82,6 +82,37 @@ email is required:
 - errors (invalid email, weak password, sign-up disabled on the
   project after deploy): the server's message is shown inline and the
   form stays usable.
+- an expired or already-consumed confirmation link: the notice's
+  **Resend confirmation email** button sends a fresh link to the
+  address just registered (sending/sent/error states are shown inline;
+  rate-limit refusals surface as one generic wait message).
+
+### Email confirmation redirect URLs (required project setup)
+
+Sign-up and resend pass the serving origin as `emailRedirectTo`
+(derived at call time in `src/supabase-client.ts`), so the
+confirmation link returns to the origin the user registered from —
+production, a preview, or localhost — **only if that origin is in the
+project's redirect allowlist**. Supabase silently falls back to the
+project Site URL for any origin that is not allowlisted, which is how
+a confirmation link can end up at a dead `localhost:3000` default.
+The app sends the origin plus a trailing slash (`<origin>/`) so these
+`/**` patterns match uniformly. Required Dashboard setup —
+Authentication → URL Configuration:
+
+- **Site URL**: the production origin, `https://together-code.vercel.app`.
+- **Redirect URLs** allowlist — all three patterns:
+  - `https://together-code.vercel.app/**` (hosted app),
+  - `http://localhost:5173/**` (Vite dev),
+  - `http://localhost:3000/**` (alternate dev server).
+
+Troubleshooting `otp_expired`: a confirmation link that lands back
+with an `access_denied` / `otp_expired` error fragment (the app never
+reads tokens out of the URL) means the link expired or was already
+consumed — mail scanners and link prefetchers can consume a
+single-use link before the user clicks it. Do not retry the old link:
+use **Resend confirmation email** on the notice, then open the fresh
+link promptly.
 
 The app reads `disable_signup` from the public
 `GET /auth/v1/settings` endpoint at startup (`fetchSignUpEnabled` in

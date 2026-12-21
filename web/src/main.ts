@@ -17,7 +17,7 @@ import {
 } from "./push";
 import { createSessionManager, type SessionSnapshot } from "./session";
 import { authView, type AuthMode } from "./auth-view";
-import { createBrowserClient, fetchSignUpEnabled } from "./supabase-client";
+import { createBrowserClient, currentOrigin, fetchSignUpEnabled } from "./supabase-client";
 import {
   configMissingView,
   initializingView,
@@ -57,6 +57,8 @@ const manager = createSessionManager(client, {
   // Unsubscribe Web Push (browser + server row) before the auth session
   // is cleared; failure never traps the user signed in.
   beforeSignOut: () => pushManager.unsubscribeForSignOut(),
+  // Confirmation links return to the origin actually serving the app.
+  emailRedirectOrigin: currentOrigin,
 });
 const workspaceStore = createWorkspaceStore({
   client: client as unknown as AgentsClientLike | null,
@@ -148,6 +150,10 @@ function renderAuthArea(snapshot: SessionSnapshot): void {
 // settings fetch below; the server remains the real gate either way.
 let authMode: AuthMode = "sign-in";
 let signUpEnabled = true;
+// Email from the most recent sign-up attempt, memory only (never
+// persisted or logged), so a fresh render after the confirmation
+// notice can still offer resend.
+let lastSignUpEmail: string | null = null;
 
 let lastQuestionsHashSeen: string | null = null;
 
@@ -195,11 +201,16 @@ function render(): void {
             const result = await manager.signIn(email, password);
             return result.error;
           },
-          onSignUp: async (email, password) => manager.signUp(email, password),
+          onSignUp: async (email, password) => {
+            lastSignUpEmail = email;
+            return manager.signUp(email, password);
+          },
+          onResendConfirmation: async (email) => manager.resendConfirmation(email),
         },
         {
           mode: authMode,
           notice: state.notice,
+          confirmationEmail: state.notice !== null ? lastSignUpEmail : null,
           signUpEnabled,
           onModeChange: (next) => {
             authMode = next;

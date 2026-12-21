@@ -346,6 +346,7 @@ describe("sign-out ordering", () => {
         data: { session: null, user: null },
         error: { message: "Sign-up is not available in this fake." },
       }),
+      resend: async () => ({ error: { message: "Resend is not available in this fake." } }),
       signOut: async () => {
         order.push("auth-signout");
         return { error: null };

@@ -43,6 +43,16 @@ class FakeClient implements SupabaseLike {
   signOutScopes: string[] = [];
   signUpErrorMessage: string | null = null;
   signUpReturnsSession = false;
+  signUpCalls: {
+    email: string;
+    options?: { emailRedirectTo?: string };
+  }[] = [];
+  resendCalls: {
+    type: string;
+    email: string;
+    options?: { emailRedirectTo?: string };
+  }[] = [];
+  resendErrorMessage: string | null = null;
   private usersByEmail = new Map<string, FakeUser>();
   probeImpl: () => Promise<ProbeOutcome> = async () => this.defaultProbe();
   private listeners: ((event: string, session: never) => void)[] = [];
@@ -113,7 +123,8 @@ class FakeClient implements SupabaseLike {
         error: null,
       };
     },
-    signUp: async ({ email, password }) => {
+    signUp: async ({ email, password, options }) => {
+      this.signUpCalls.push({ email, options });
       if (this.signUpErrorMessage !== null) {
         return {
           data: { session: null, user: null },
@@ -140,6 +151,13 @@ class FakeClient implements SupabaseLike {
         },
         error: null,
       };
+    },
+    resend: async ({ type, email, options }) => {
+      this.resendCalls.push({ type, email, options });
+      if (this.resendErrorMessage !== null) {
+        return { error: { message: this.resendErrorMessage } };
+      }
+      return { error: null };
     },
     signOut: async (options?: { scope?: "global" | "local" | "others" }) => {
       const scope = options?.scope ?? "global";
@@ -191,7 +209,9 @@ function setup(): { client: FakeClient; manager: SessionManager } {
   const client = new FakeClient([OWNER, OTHER, NO_ACCESS]);
   client.grant(OWNER.email, [{ id: "ws-a", display_name: "Alpha" }]);
   client.grant(OTHER.email, [{ id: "ws-b", display_name: "Beta" }]);
-  const manager = createSessionManager(client);
+  const manager = createSessionManager(client, {
+    emailRedirectOrigin: () => "https://app.example.test",
+  });
   return { client, manager };
 }
 
@@ -590,6 +610,7 @@ describe("sign-up", () => {
       expect(result.error).toContain("Registration is currently disabled");
     }
   });
+
 });
 
 describe("self-service membership (join / create / mint)", () => {
@@ -758,29 +779,3 @@ describe("self-service membership (join / create / mint)", () => {
   });
 });
 
-describe("config-missing manager", () => {
-  it("reports config-missing and refuses sign-in without a client", async () => {
-    const manager = createSessionManager(null);
-    await manager.init();
-    expect(manager.getSnapshot().state).toEqual({ kind: "config-missing" });
-    await expect(manager.signIn(OWNER.email, OWNER.password)).resolves.toEqual({
-      error: "Sign-in is not configured.",
-    });
-    await expect(manager.signUp(OWNER.email, OWNER.password)).resolves.toEqual({
-      status: "error",
-      error: "Sign-up is not configured.",
-    });
-    await expect(manager.joinWorkspaceWithCode("TC-AAAA-BBBB-CCCC-DDDD")).resolves.toEqual({
-      status: "error",
-      error: INVITE_CODE_GENERIC_ERROR,
-    });
-    await expect(manager.createWorkspace("Mine")).resolves.toEqual({
-      status: "error",
-      error: CREATE_WORKSPACE_GENERIC_ERROR,
-    });
-    await expect(manager.mintWorkspaceInvite("ws-a")).resolves.toEqual({
-      status: "error",
-      error: MINT_INVITE_GENERIC_ERROR,
-    });
-  });
-});

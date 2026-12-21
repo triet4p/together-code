@@ -1,18 +1,24 @@
-import type { SignUpResult } from "./session";
+import type { ResendConfirmationResult, SignUpResult } from "./session";
 
 export type AuthMode = "sign-in" | "sign-up";
 
 export interface AuthHandlers {
   onSignIn(email: string, password: string): Promise<string | null>;
   onSignUp(email: string, password: string): Promise<SignUpResult>;
+  onResendConfirmation(email: string): Promise<ResendConfirmationResult>;
 }
 
 export interface AuthViewOptions {
   mode?: AuthMode;
   notice?: string | null;
   signUpEnabled?: boolean;
+  /** Email from the just-attempted sign-up (memory only), for resend. */
+  confirmationEmail?: string | null;
   onModeChange?(mode: AuthMode): void;
 }
+
+const CONFIRMATION_SENT_NOTICE =
+  "Confirmation email sent. Check your email for a confirmation link, then sign in.";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tagName: K,
@@ -112,7 +118,26 @@ export function authView(
     noticeBox.hidden = true;
   }
 
-  form.append(emailInput, passwordInput, errorBox, noticeBox, submit);
+  // Held in memory only for the resend affordance: never persisted,
+  // logged, or rendered. Set from the just-attempted sign-up (or
+  // handed in on a fresh render after a session-state notice).
+  let pendingConfirmationEmail: string | null = options?.confirmationEmail ?? null;
+
+  const resendButton = element(
+    "button",
+    "auth-button auth-button-secondary",
+    "Resend confirmation email",
+  );
+  resendButton.type = "button";
+  resendButton.hidden = !(pendingConfirmationEmail !== null && Boolean(options?.notice));
+
+  form.append(emailInput, passwordInput, errorBox, noticeBox, resendButton, submit);
+
+  function showNotice(text: string): void {
+    noticeBox.hidden = false;
+    noticeBox.textContent = text;
+    resendButton.hidden = pendingConfirmationEmail === null;
+  }
 
   function setMode(next: AuthMode): void {
     mode = next;
@@ -125,6 +150,7 @@ export function authView(
     errorBox.textContent = "";
     noticeBox.hidden = true;
     noticeBox.textContent = "";
+    resendButton.hidden = true;
     signInToggle?.setAttribute("aria-pressed", String(next === "sign-in"));
     signUpToggle?.setAttribute("aria-pressed", String(next === "sign-up"));
     options?.onModeChange?.(next);
@@ -161,6 +187,31 @@ export function authView(
     errorBox.textContent = message;
   }
 
+  resendButton.addEventListener("click", () => {
+    if (pendingConfirmationEmail === null) {
+      return;
+    }
+    const email = pendingConfirmationEmail;
+    resendButton.disabled = true;
+    resendButton.textContent = "Sending…";
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+    void (async () => {
+      try {
+        const result = await handlers.onResendConfirmation(email);
+        if (result.status === "sent") {
+          showNotice(CONFIRMATION_SENT_NOTICE);
+        } else {
+          showError(result.error);
+        }
+      } catch {
+        showError("Could not send the confirmation email. Check your connection and try again.");
+      }
+      resendButton.disabled = false;
+      resendButton.textContent = "Resend confirmation email";
+    })();
+  });
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const email = emailInput.value;
@@ -180,9 +231,9 @@ export function authView(
           }
           if (result.status === "confirmation-pending") {
             passwordInput.value = "";
+            pendingConfirmationEmail = email;
             setMode("sign-in");
-            noticeBox.hidden = false;
-            noticeBox.textContent = result.notice;
+            showNotice(result.notice);
             unlockForm();
             return;
           }

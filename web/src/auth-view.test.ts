@@ -1,13 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
 import { authView, type AuthHandlers } from "./auth-view";
-import type { SignUpResult } from "./session";
+import type { ResendConfirmationResult, SignUpResult } from "./session";
 
 function handlers(overrides?: Partial<AuthHandlers>): AuthHandlers {
   return {
     onSignIn: vi.fn(async () => null),
     onSignUp: vi.fn(async (): Promise<SignUpResult> => ({ status: "signed-in" })),
+    onResendConfirmation: vi.fn(
+      async (): Promise<ResendConfirmationResult> => ({ status: "sent" }),
+    ),
     ...overrides,
   };
+}
+
+function resendButton(view: HTMLElement): HTMLButtonElement {
+  return [...view.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent?.includes("confirmation email") && b.type === "button",
+  )!;
+}
+
+async function signUpToPending(view: HTMLElement): Promise<void> {
+  [...view.querySelectorAll<HTMLButtonElement>("button")]
+    .find((b) => b.textContent === "Create account" && b.type === "button")!
+    .dispatchEvent(new Event("click", { bubbles: true }));
+  submitForm(view, "new@example.test", "new-password-value");
+  await flush();
 }
 
 async function flush(): Promise<void> {
@@ -159,6 +176,79 @@ describe("auth view sign-up outcomes", () => {
     expect(submit.disabled).toBe(false);
     expect(submit.textContent).toBe("Create account");
     expect(password.value).toBe("");
+    document.body.replaceChildren();
+  });
+
+  it("retrigger after an expired link: notice offers resend, which updates the notice when sent", async () => {
+    const notice = "Account created. Check your email for a confirmation link, then sign in.";
+    const onSignUp = vi.fn(async (): Promise<SignUpResult> => ({
+      status: "confirmation-pending",
+      notice,
+    }));
+    const onResendConfirmation = vi.fn(
+      async (): Promise<ResendConfirmationResult> => ({ status: "sent" }),
+    );
+    const view = authView(null, handlers({ onSignUp, onResendConfirmation }));
+    document.body.append(view);
+
+    await signUpToPending(view);
+    const button = resendButton(view);
+    expect(button.hidden).toBe(false);
+
+    button.dispatchEvent(new Event("click", { bubbles: true }));
+    await flush();
+
+    expect(onResendConfirmation).toHaveBeenCalledWith("new@example.test");
+    const statusBox = view.querySelector<HTMLElement>('[role="status"]');
+    expect(statusBox?.textContent).toContain("Confirmation email sent");
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toBe("Resend confirmation email");
+    document.body.replaceChildren();
+  });
+
+  it("resend shows a sending state, then an inline error leaves the button usable", async () => {
+    const notice = "Account created. Check your email for a confirmation link, then sign in.";
+    const onSignUp = vi.fn(async (): Promise<SignUpResult> => ({
+      status: "confirmation-pending",
+      notice,
+    }));
+    const pending = Promise.withResolvers<ResendConfirmationResult>();
+    const onResendConfirmation = vi.fn(() => pending.promise);
+    const view = authView(null, handlers({ onSignUp, onResendConfirmation }));
+    document.body.append(view);
+
+    await signUpToPending(view);
+    const button = resendButton(view);
+    button.dispatchEvent(new Event("click", { bubbles: true }));
+
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toContain("Sending");
+
+    pending.resolve({
+      status: "error",
+      error: "Please wait a moment before requesting another confirmation email.",
+    });
+    await flush();
+
+    const alert = view.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("wait a moment");
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toBe("Resend confirmation email");
+    // The confirmation notice itself is untouched by a failed resend.
+    expect(view.querySelector<HTMLElement>('[role="status"]')?.textContent).toBe(notice);
+    document.body.replaceChildren();
+  });
+
+  it("offers resend on a fresh render only when the attempted email is handed in", () => {
+    const notice = "Account created. Check your email for a confirmation link, then sign in.";
+    const withEmail = authView(null, handlers(), { notice, confirmationEmail: "new@example.test" });
+    document.body.append(withEmail);
+    expect(resendButton(withEmail).hidden).toBe(false);
+    document.body.replaceChildren();
+
+    const withoutEmail = authView(null, handlers(), { notice });
+    document.body.append(withoutEmail);
+    expect(resendButton(withoutEmail).hidden).toBe(true);
     document.body.replaceChildren();
   });
 
